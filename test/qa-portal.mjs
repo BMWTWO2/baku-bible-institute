@@ -151,5 +151,27 @@ try {
   nq = await api('/outbox/notices', notice); assert.equal(nq.j.queued, 0); assert.equal(nq.j.already_queued, 1); assert.equal(db.prepare("SELECT COUNT(*) n FROM email_outbox WHERE kind='notice'").get().n, 1);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM email_outbox WHERE status='sent'").get().n, 0);
   step('API notices: roster resolved server-side (no addresses in or out), exclusion by name, openings required when asked, queued PENDING only, re-run adds nothing, nothing sent');
+  const wrongId = db.prepare("SELECT id FROM email_outbox WHERE kind='notice' AND ref LIKE 'notice:lesson-2-summary:%'").get().id;
+  assert.equal((await fetch(BASE + '/api/homework/outbox/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmed_by_bruce: true, ids: [wrongId] }) })).status, 401);
+  assert.equal((await api('/outbox/send', { ids: [wrongId] })).status, 400);
+  assert.equal((await api('/outbox/send', { confirmed_by_bruce: true })).status, 400);
+  assert.equal((await api('/outbox/notices?ref=lesson-2-summary')).status, 400);
+  const n24 = { course_codes: ['ECC 101'], ref: 'nov24-ecc-notes', subject: 'Nov 24 test notice', body_text: 'Salam {name}.\n{opening}\nXülasə hazırdır.', openings: 'Aysel Test | Əziz Aysel!', exclude_names: ['Murad'] };
+  let n24q = await api('/outbox/notices', n24); assert.equal(n24q.status, 200); assert.equal(n24q.j.queued, 1);
+  let listed = await api('/outbox/notices?ref=nov24-thg-notes,nov24-ecc-notes'); assert.equal(listed.status, 200); assert.equal(listed.j.items.length, 1); assert.equal(listed.j.items[0].first_name, 'Aysel'); assert.equal(listed.j.items[0].course, 'ECC 101'); assert.equal(listed.j.items[0].status, 'pending'); assert.equal(JSON.stringify(listed.j).includes('@test.invalid'), false);
+  const nid = listed.j.items[0].id;
+  let wr = await api('/outbox/send', { confirmed_by_bruce: true, ids: [wrongId], dry_run: true }); assert.equal(wr.status, 200); assert.equal(wr.j.would_send.length, 0); assert.equal(wr.j.refused.length, 1);
+  let drySend = await api('/outbox/send', { confirmed_by_bruce: true, ids: [nid], dry_run: true }); assert.equal(drySend.status, 200); assert.equal(drySend.j.would_send.length, 1); assert.equal(drySend.j.would_send[0].first_name, 'Aysel');
+  assert.equal(db.prepare('SELECT status FROM email_outbox WHERE id=?').get(nid).status, 'pending');
+  let mix = await api('/outbox/send', { confirmed_by_bruce: true, ids: [nid, wrongId] }); assert.equal(mix.status, 409); assert.equal(db.prepare('SELECT status FROM email_outbox WHERE id=?').get(nid).status, 'pending');
+  let sent = await api('/outbox/send', { confirmed_by_bruce: true, ids: [nid] }); assert.equal(sent.status, 200); assert.equal(sent.j.sent.length, 0); assert.equal(sent.j.failed.length, 1); assert.match(sent.j.failed[0].error, /switched off/); assert.equal(db.prepare('SELECT status FROM email_outbox WHERE id=?').get(nid).status, 'pending');
+  let retry = await api('/outbox/send', { confirmed_by_bruce: true, ids: [nid], dry_run: true }); assert.equal(retry.j.would_send.length, 1);
+  db.prepare("UPDATE email_outbox SET status='sent' WHERE id=?").run(nid);
+  let skip = await api('/outbox/send', { confirmed_by_bruce: true, ids: [nid] }); assert.equal(skip.status, 200); assert.equal(skip.j.sent.length, 0); assert.equal(skip.j.skipped.length, 1); assert.equal(skip.j.skipped[0].reason, 'already sent');
+  db.prepare("INSERT INTO email_outbox (to_email, to_name, subject, body_text, kind, ref, status) VALUES ('x@test.invalid','Gabrylla','s','t','notice','notice:nov24-thg-notes:1','pending')").run();
+  const gid = db.prepare("SELECT id FROM email_outbox WHERE to_name='Gabrylla'").get().id;
+  let blk = await api('/outbox/send', { confirmed_by_bruce: true, ids: [gid], dry_run: true }); assert.equal(blk.j.refused.length, 1); assert.match(blk.j.refused[0].error, /excluded/);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM email_outbox WHERE status='sent' AND id=?").get(nid).n, 1);
+  step('API outbox send: token + confirmed_by_bruce, only Nov 24 refs, dry-run and 409 send nothing, sending-off fails without changing status, already-sent is skipped, Gabrylla refused, no addresses in responses');
   console.log('qa-portal: all checks passed');
 } finally { child.kill('SIGTERM'); fs.rmSync(dir, { recursive: true, force: true }); }

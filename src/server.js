@@ -112,6 +112,53 @@ api.post('/outbox/notices', (req, res) => { const b = req.body || {};
   let n = 0; for (const it of fresh) { if (outbox.queue({ to: it.to, name: it.name, subject: it.subject, text: it.text, kind: 'notice', ref })) n++; }
   db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'outbox.notices', JSON.stringify({ sections: ids, n, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
   res.json({ ok: true, queued: n, status: 'pending', ...summary }); });
+// List queued notices (first name, subject, status, id only — never addresses). Filter with ?ref=nov24-thg-notes,nov24-ecc-notes.
+api.get('/outbox/notices', (req, res) => {
+  const allowed = new Set(['nov24-thg-notes', 'nov24-ecc-notes']);
+  const tags = [].concat(String(req.query.ref || req.query.refs || '').split(',')).map(x => x.trim()).filter(Boolean);
+  if (!tags.length || tags.some(t => !allowed.has(t))) return res.status(400).json({ error: 'ref must be nov24-thg-notes and/or nov24-ecc-notes' });
+  const like = tags.map(() => "ref LIKE ?"); const params = tags.map(t => 'notice:' + t + ':%');
+  const rows = db.prepare(`SELECT id, to_name, subject, status, kind, ref, sent_at FROM email_outbox WHERE kind='notice' AND (${like.join(' OR ')}) ORDER BY ref, id`).all(...params);
+  const first = n => String(n || '').split(' ')[0];
+  const course = ref => /:nov24-thg-notes:/.test(ref) ? 'THG 101' : /:nov24-ecc-notes:/.test(ref) ? 'ECC 101' : null;
+  res.json({ items: rows.map(r => ({ id: r.id, first_name: first(r.to_name), subject: r.subject, status: r.status, course: course(r.ref), sent_at: r.sent_at || null })) });
+});
+// Send ONLY the given Outbox ids, and only if they are the Nov 24 summary notices Bruce approved.
+// confirmed_by_bruce:true is required. Already-sent rows are skipped (never sent twice). Gabrylla and Elshan are refused.
+// dry_run:true lists what would be sent and sends nothing. Uses the same outbox.send path as the admin Send button.
+api.post('/outbox/send', async (req, res) => {
+  const b = req.body || {};
+  if (b.confirmed_by_bruce !== true) return res.status(400).json({ error: 'confirmed_by_bruce must be true (Bruce must have approved sending these notices)' });
+  const ids = [...new Set([].concat(b.ids || []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return res.status(400).json({ error: 'ids (the Outbox row ids to send) are required' });
+  if (ids.length > 18) return res.status(400).json({ error: 'at most 18 ids (the approved Nov 24 summary notices)' });
+  const allowed = new Set(['nov24-thg-notes', 'nov24-ecc-notes']);
+  const tagOf = ref => { const m = String(ref || '').match(/^notice:([^:]+):/); return m ? m[1] : ''; };
+  const first = n => String(n || '').split(' ')[0];
+  const blocked = n => { const f = outbox.normName(first(n)), full = outbox.normName(n); return f === outbox.normName('Gabrylla') || f === outbox.normName('Elshan') || full.includes(outbox.normName('Elshan')); };
+  const course = ref => tagOf(ref) === 'nov24-thg-notes' ? 'THG 101' : tagOf(ref) === 'nov24-ecc-notes' ? 'ECC 101' : null;
+  const would = [], skipped = [], refused = [];
+  for (const id of ids) {
+    const m = db.prepare('SELECT id, to_name, subject, status, kind, ref FROM email_outbox WHERE id=?').get(id);
+    if (!m) { refused.push({ id, error: 'not found' }); continue; }
+    const item = { id, first_name: first(m.to_name), course: course(m.ref), status: m.status };
+    if (m.kind !== 'notice' || !allowed.has(tagOf(m.ref))) { refused.push({ ...item, error: 'not an approved Nov 24 summary notice' }); continue; }
+    if (blocked(m.to_name)) { refused.push({ ...item, error: 'this student is excluded' }); continue; }
+    if (m.status === 'sent') { skipped.push({ ...item, reason: 'already sent' }); continue; }
+    if (!['pending', 'failed'].includes(m.status)) { refused.push({ ...item, error: 'not sendable (status ' + m.status + ')' }); continue; }
+    would.push(item);
+  }
+  if (b.dry_run) return res.json({ ok: true, dry_run: true, would_send: would, skipped, refused });
+  if (refused.length) return res.status(409).json({ error: 'some ids are not approved Nov 24 notices', would_send: would, skipped, refused });
+  const sent = [], failed = [];
+  const by = String(b.by || 'assistant').slice(0, 60);
+  for (const it of would) {
+    const r = await outbox.send(it.id, by);
+    if (r.ok) sent.push(it); else failed.push({ ...it, error: r.error });
+  }
+  db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'outbox.send', JSON.stringify({ via: 'api', by, sent: sent.length, failed: failed.length, skipped: skipped.length }));
+  res.json({ ok: failed.length === 0, sent, failed, skipped, refused });
+});
 api.get('/needs-review', (req, res) => res.json({ items: lessons.needsReview().map(id => { const s = hw.get(id); const a = lessons.assignment(s.assignment_id); const l = a.lesson_id ? lessons.lesson(a.lesson_id) : null;
   return { ...apiItem(s), answers_split: lessons.answers(id).map(x => ({ question: x.question_n, text: x.answer_text })), split_by: db.prepare('SELECT split_by FROM hw_submissions WHERE id=?').get(id).split_by,
     choose_n: a.choose_n, points_per_question: (a.max_points || lessons.MAX_POINTS) / (a.choose_n || lessons.CHOOSE), questions: lessons.questions(a.id),
