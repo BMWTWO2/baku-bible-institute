@@ -119,5 +119,37 @@ try {
   html = await s1.text('/telebe/xulaseler'); assert.match(html, /Şəhadətlər və dirçəliş/); assert.equal((await s1.req('/telebe/xulaseler/ders-' + lid)).status, 200);
   assert.equal((await s1.req('/admin/lessons')).status, 403);
   step('published summary appears in Dərs xülasələri; students cannot open admin pages');
+  // ---- token API: publish a lesson on Bruce's word, queue approval-only notices ----
+  r = await api('/lessons', { course_code: 'ECC 101', title: 'Second lesson', title_az: 'İkinci dərs', session_date: '2026-11-24', source: 'pocket', source_ref: 'Second pocket title', source_text: 'text' }); const lid2 = r.j.id;
+  assert.equal((await api('/lessons/' + lid2 + '/publish', { confirmed_by_bruce: true, due_date: '2026-12-08', due_time: '23:59' })).status, 409);
+  await api('/lessons/' + lid2 + '/summary', { summary_en: 'Second summary EN', summary_az: 'İkinci xülasə AZ', outline: '- a' });
+  const aid2 = (await api('/lessons/' + lid2 + '/questions', { questions: Q })).j.assignment_id;
+  assert.equal((await api('/lessons/' + lid2 + '/publish', { due_date: '2026-12-08', due_time: '23:59' })).status, 400);
+  assert.equal((await api('/lessons/' + lid2 + '/publish', { confirmed_by_bruce: true, due_date: 'soon', due_time: '23:59' })).status, 400);
+  assert.equal((await api('/lessons/99999/publish', { confirmed_by_bruce: true })).status, 404);
+  assert.equal((await fetch(BASE + '/api/homework/lessons/' + lid2 + '/publish', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
+  let dryp = await api('/lessons/' + lid2 + '/publish', { confirmed_by_bruce: true, due_date: '2026-12-08', due_time: '23:59', max_points: 30, dry_run: true });
+  assert.equal(dryp.status, 200); assert.equal(dryp.j.would_write.due_baku, '2026-12-08 23:59'); assert.equal(db.prepare('SELECT published FROM assignments WHERE id=?').get(aid2).published, 0);
+  assert.doesNotMatch(await s1.text('/telebe/xulaseler'), /İkinci xülasə|İkinci dərs/);
+  let pub = await api('/lessons/' + lid2 + '/publish', { confirmed_by_bruce: true, due_date: '2026-12-08', due_time: '23:59', max_points: 30, by: 'Grok Bot' });
+  assert.equal(pub.status, 200); assert.equal(pub.j.published, true); assert.equal(pub.j.status, 'published'); assert.equal(pub.j.assignment_notices_queued, 0);
+  const row = db.prepare('SELECT published, due_date, max_points, late_policy FROM assignments WHERE id=?').get(aid2); assert.equal(row.published, 1); assert.equal(row.due_date, '2026-12-08'); assert.equal(row.max_points, 30); assert.equal(row.late_policy, '24:5, 72:10, 168:20, *:30');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM email_outbox WHERE ref=?").get('assignment:' + aid2).n, 0);
+  assert.equal((await api('/lessons/' + lid2 + '/publish', { confirmed_by_bruce: true, due_date: '2026-12-08', due_time: '23:59' })).status, 409);
+  assert.match(await s1.text('/telebe/xulaseler'), /İkinci dərs|İkinci xülasə/);
+  step('API publish: needs confirmed_by_bruce, dry_run changes nothing, publishes with due/points/late policy, queues no email, students see it, second publish refused');
+
+  const notice = { course_codes: ['ECC 101'], ref: 'lesson-2-summary', subject: 'Yeni dərs xülasəsi', body_text: 'Salam {name}.\n{opening}\nXülasə hazırdır.', openings: 'Aysel Test | Əziz Aysel!\nMurad Test | Salam, Murad!', exclude_names: ['Murad'] };
+  assert.equal((await api('/outbox/notices', { ...notice, ref: '' })).status, 400); assert.equal((await api('/outbox/notices', { ...notice, course_codes: ['NOPE 1'] })).status, 400);
+  assert.equal((await fetch(BASE + '/api/homework/outbox/notices', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status, 401);
+  let nd = await api('/outbox/notices', { ...notice, dry_run: true }); assert.equal(nd.status, 200); assert.equal(nd.j.would_queue, 1); assert.equal(nd.j.excluded, 1); assert.equal(nd.j.preview[0].name, 'Aysel Test'); assert.match(nd.j.preview[0].text, /Əziz Aysel!/);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM email_outbox WHERE kind='notice'").get().n, 0);
+  assert.equal((await api('/outbox/notices', { ...notice, openings: 'Aysel Test | Əziz Aysel!', exclude_names: [], require_openings: true })).status, 400);
+  let nq = await api('/outbox/notices', notice); assert.equal(nq.status, 200); assert.equal(nq.j.queued, 1); assert.equal(nq.j.status, 'pending');
+  assert.equal(JSON.stringify(nq.j).includes('@test.invalid'), false);
+  const nrow = db.prepare("SELECT to_name, status, body_text FROM email_outbox WHERE kind='notice'").all(); assert.equal(nrow.length, 1); assert.equal(nrow[0].status, 'pending'); assert.match(nrow[0].body_text, /Əziz Aysel!/); assert.doesNotMatch(nrow[0].body_text, /\{opening\}|\{name\}/);
+  nq = await api('/outbox/notices', notice); assert.equal(nq.j.queued, 0); assert.equal(nq.j.already_queued, 1); assert.equal(db.prepare("SELECT COUNT(*) n FROM email_outbox WHERE kind='notice'").get().n, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM email_outbox WHERE status='sent'").get().n, 0);
+  step('API notices: roster resolved server-side (no addresses in or out), exclusion by name, openings required when asked, queued PENDING only, re-run adds nothing, nothing sent');
   console.log('qa-portal: all checks passed');
 } finally { child.kill('SIGTERM'); fs.rmSync(dir, { recursive: true, force: true }); }

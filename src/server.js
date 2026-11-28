@@ -72,6 +72,46 @@ api.post('/lessons/:id/questions', (req, res) => { const b = req.body || {}; con
   // Test hook: only the isolated TEST 000 class may be published by the API. Real classes are published by Bruce on the lesson page.
   if (b.publish_test) { const l = lessons.lesson(req.params.id); if (l.code !== 'TEST 000') return res.status(403).json({ error: 'publish_test is only allowed for the TEST 000 class' }); publishAssignment(r.assignment_id, { due: new Date(Date.now() + 7 * 864e5).toISOString(), max: lessons.MAX_POINTS }); }
   res.json({ ok: true, lesson_id: Number(req.params.id), assignment_id: r.assignment_id, published: !!lessons.assignment(r.assignment_id).published }); });
+// Publish a real-class lesson (same rules as the admin Publish button) for the scheduled assistant, ONLY on Bruce's explicit word:
+// the body must carry confirmed_by_bruce:true. Needs the summary and all five questions. Queues NO email unless queue_assignment_notices:true.
+// dry_run:true validates and returns would_write without changing anything.
+api.post('/lessons/:id/publish', (req, res) => { const b = req.body || {}; const l = lessons.lesson(req.params.id); if (!l) return res.status(404).json({ error: 'not found' });
+  if (b.confirmed_by_bruce !== true) return res.status(400).json({ error: 'confirmed_by_bruce must be true (Bruce must have approved publishing this lesson)' });
+  const a = l.assignment_id && lessons.assignment(l.assignment_id);
+  if (!a || lessons.questions(a.id).length !== lessons.N_Q) return res.status(409).json({ error: 'add all five questions first' });
+  if (a.published) return res.status(409).json({ error: 'already published', status: l.status });
+  if (!String(l.summary_az || l.summary_en || '').trim()) return res.status(409).json({ error: 'the lesson has no summary yet' });
+  const due = late.bakuToUtcIso(b.due_date, b.due_time); const max = Number(b.max_points || lessons.MAX_POINTS);
+  if (!due || !(max > 0)) return res.status(400).json({ error: 'due_date (YYYY-MM-DD), due_time (HH:MM, Baku time) and max_points are required' });
+  let pol; try { pol = late.normalizePolicy(String(b.late_policy || '').trim() || late.DEFAULT_POLICY); } catch (e) { return res.status(400).json({ error: e.message }); }
+  const notify = b.queue_assignment_notices === true;
+  if (b.dry_run) return res.json({ ok: true, dry_run: true, lesson_id: l.id, course_code: l.code, would_write: { published: true, due_baku: late.fmtBaku(due), max_points: max, late_policy: pol, queue_assignment_notices: notify } });
+  const n = publishAssignment(a.id, { due, max, policy: pol, notify });
+  db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'lesson.publish', JSON.stringify({ id: l.id, assignment: a.id, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
+  res.json({ ok: true, lesson_id: l.id, assignment_id: a.id, published: true, status: lessons.lesson(l.id).status, assignment_notices_queued: n }); });
+// Queue (never send) personalized notices to the active students of the given classes. Recipients are resolved on the server from the roster,
+// so no addresses ever travel in the request or the repo. {name} and {opening} are replaced per student ("Name | opening" lines).
+// exclude_names lists students to leave out (full name or first name). Re-running is safe: a student who already has a non-discarded
+// notice with the same ref gets none. Only Bruce sends them, on /admin/outbox.
+api.post('/outbox/notices', (req, res) => { const b = req.body || {};
+  const codes = [].concat(b.course_codes || b.course_code || []).map(x => String(x).trim()).filter(Boolean);
+  const secs = codes.map(c => lessons.sectionByCode(c)); if (!codes.length || secs.some(x => !x)) return res.status(400).json({ error: 'course_codes must name existing classes, e.g. ["THG 101"]' });
+  const subject = String(b.subject || '').trim().slice(0, 200); const body = String(b.body_text || ''); if (!subject || !body.trim()) return res.status(400).json({ error: 'subject and body_text are required' });
+  const tag = String(b.ref || '').replace(/[^\w:.-]/g, '').slice(0, 60); if (!tag) return res.status(400).json({ error: 'ref is required (a short label such as lesson-4-summary; makes re-runs safe)' });
+  const ids = secs.map(x => x.id); const ref = 'notice:' + tag + ':' + ids.join(',');
+  const excl = new Set([].concat(b.exclude_names || []).map(outbox.normName).filter(Boolean));
+  const roster = db.prepare(`SELECT DISTINCT s.id, s.name, COALESCE(s.email, u.email) email FROM enrollments e JOIN students s ON s.id=e.student_id LEFT JOIN users u ON u.id=s.user_id WHERE e.section_id IN (${ids.map(() => '?').join(',')}) AND s.status='active'`).all(...ids);
+  const students = roster.filter(s => !excl.has(outbox.normName(s.name)) && !excl.has(outbox.normName(String(s.name).split(' ')[0])));
+  const { items, unmatched, skipped } = outbox.composeItems(students, { subject, body, openingsText: b.openings });
+  if (b.require_openings === true && unmatched.length) return res.status(400).json({ error: 'no opening matched these students', unmatched });
+  if (items.length > 100) return res.status(400).json({ error: 'too many recipients' });
+  const have = db.prepare(`SELECT 1 FROM email_outbox WHERE ref=? AND to_email=? AND status<>'discarded'`);
+  const fresh = items.filter(it => !have.get(ref, it.to.toLowerCase()));
+  const summary = { excluded: roster.length - students.length, would_queue: fresh.length, already_queued: items.length - fresh.length, skipped_no_email: skipped, unmatched_openings: unmatched };
+  if (b.dry_run) return res.json({ ok: true, dry_run: true, ...summary, preview: fresh.slice(0, 2).map(it => ({ name: it.name, subject: it.subject, text: it.text })) });
+  let n = 0; for (const it of fresh) { if (outbox.queue({ to: it.to, name: it.name, subject: it.subject, text: it.text, kind: 'notice', ref })) n++; }
+  db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'outbox.notices', JSON.stringify({ sections: ids, n, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
+  res.json({ ok: true, queued: n, status: 'pending', ...summary }); });
 api.get('/needs-review', (req, res) => res.json({ items: lessons.needsReview().map(id => { const s = hw.get(id); const a = lessons.assignment(s.assignment_id); const l = a.lesson_id ? lessons.lesson(a.lesson_id) : null;
   return { ...apiItem(s), answers_split: lessons.answers(id).map(x => ({ question: x.question_n, text: x.answer_text })), split_by: db.prepare('SELECT split_by FROM hw_submissions WHERE id=?').get(id).split_by,
     choose_n: a.choose_n, points_per_question: (a.max_points || lessons.MAX_POINTS) / (a.choose_n || lessons.CHOOSE), questions: lessons.questions(a.id),
@@ -482,13 +522,13 @@ app.post('/admin/assignments/:id', T, (req, res) => { const a = db.prepare('SELE
     audit(req, 'assignment.update', { id: a.id }); flash(req, 'Assignment updated.');
   } catch (e) { flash(req, 'Not saved: ' + e.message); } res.redirect('/admin/assignments'); });
 // Lessons (class-session summaries) and five-question assignments. Drafts are invisible to students until published here.
-function publishAssignment(aid, { due, max, policy }) { const a = lessons.assignment(aid); if (!a) return 0; let n = 0;
+function publishAssignment(aid, { due, max, policy, notify = true }) { const a = lessons.assignment(aid); if (!a) return 0; let n = 0;
   const dueDate = late.bakuParts(due).date; const pol = policy || a.late_policy || late.DEFAULT_POLICY;
   db.transaction(() => { let gi = a.grade_item_id; if (!gi) gi = db.prepare('INSERT INTO grade_items (section_id, title, max_points, due_date) VALUES (?,?,?,?)').run(a.section_id, a.title_az, max, dueDate).lastInsertRowid;
     else db.prepare('UPDATE grade_items SET title=?, max_points=?, due_date=? WHERE id=?').run(a.title_az, max, dueDate, gi);
     db.prepare('UPDATE assignments SET published=1, due_at=?, due_date=?, max_points=?, late_policy=?, grade_item_id=? WHERE id=?').run(due, dueDate, max, pol, gi, a.id);
     if (a.lesson_id) db.prepare(`UPDATE lessons SET status='published', updated_at=CURRENT_TIMESTAMP WHERE id=?`).run(a.lesson_id);
-    for (const st of db.prepare(`SELECT s.name, COALESCE(s.email, u.email) email FROM enrollments e JOIN students s ON s.id=e.student_id LEFT JOIN users u ON u.id=s.user_id WHERE e.section_id=? AND s.status='active'`).all(a.section_id)) {
+    if (notify) for (const st of db.prepare(`SELECT s.name, COALESCE(s.email, u.email) email FROM enrollments e JOIN students s ON s.id=e.student_id LEFT JOIN users u ON u.id=s.user_id WHERE e.section_id=? AND s.status='active'`).all(a.section_id)) {
       const t = outbox.tplAssignment({ name: st.name, code: a.code, title: a.title_az, due: late.fmtBaku(due), instructions: a.instructions_az }); if (outbox.queue({ to: st.email, name: st.name, subject: t.subject, text: t.text, kind: 'assignment_notice', ref: 'assignment:' + a.id })) n++; } })();
   return n; }
 const lessonOr404 = (req, res) => { const l = lessons.lesson(req.params.id); if (!l) res.status(404).render('error', { title: 'Not found', msg: 'No such lesson.' }); return l; };
