@@ -523,9 +523,51 @@ discard = function (id) {
   return _discard(id);
 };
 
+const SITE = () => (process.env.SITE_URL || 'https://bakubibleinstitute.org').replace(/\/$/, '');
+function firstName(name) { return String(name || '').trim().split(/\s+/)[0] || ''; }
+// Standard Azeri sign-in / change-password welcome used by routine bbi-new-student-login-welcome-email.
+// includeNov24Notes adds one short sentence pointing at Dərs xülasələri (optional, for students skipped from those notices).
+function composeWelcome({ name, email, password, includeNov24Notes } = {}) {
+  const first = firstName(name) || 'tələbə';
+  const site = SITE();
+  const subject = 'Bakı Müqəddəs Kitab İnstitutu — giriş məlumatlarınız';
+  let text = 'Hörmətli ' + first + ',\n\n'
+    + 'Bakı Müqəddəs Kitab İnstitutunda bizimlə birlikdə oxuduğunuz üçün çox şadam. Sizin iştirakınız öz ruhani böyüməniz üçün vacibdir və bir çox insanlara, o cümlədən mənə də xeyir-dua olur.\n\n'
+    + 'Zəhmət olmasa, müvəqqəti şifrənizlə daxil olun. Daxil olan kimi şifrəni dəyişin.\n\n'
+    + 'Keçid: ' + site + '/login\n'
+    + 'E-poçt: ' + String(email || '').trim() + '\n'
+    + 'Müvəqqəti şifrə: ' + String(password || '') + '\n\n'
+    + '1. Keçidi açın.\n'
+    + '2. «Email» xanasına e-poçtunuzu yazın.\n'
+    + '3. «Password · Şifrə» xanasına müvəqqəti şifrəni yazın.\n'
+    + '4. «Daxil ol · Sign in» düyməsinə toxunun.\n'
+    + '5. Yuxarıdakı menyuda «Şifrə» yazısına toxunun.\n'
+    + '6. İndiki şifrəni, sonra yeni şifrəni iki dəfə yazın. Yeni şifrə ən azı 12 simvol olsun.\n'
+    + '7. «Şifrəni dəyiş» düyməsinə toxunun.\n';
+  if (includeNov24Notes) {
+    text += '\n24 noyabr dərsinin qısa xülasələri də kabinetinizdədir. Daxil olduqdan sonra «Dərs xülasələri» bölməsini açıb oxuya bilərsiniz:\n' + site + '/telebe/xulaseler\n';
+  }
+  text += '\nTəşəkkür edirəm, Allah sizi xeyir-dua etsin.\nPastor Bruce Wright\n';
+  return { subject, text };
+}
+
+async function sendWelcome(welcomeId, { includeNov24Notes, by } = {}) {
+  const r = db.prepare('SELECT * FROM login_welcomes WHERE id=?').get(welcomeId);
+  if (!r) return { ok: false, error: 'not found' };
+  if (r.emailed_at) return { ok: true, already: true, id: r.id };
+  const outbox = require('./outbox');
+  const mail = composeWelcome({ name: r.name, email: r.email, password: r.temp_password, includeNov24Notes });
+  const sent = await outbox.sendDirect({ to: r.email, toName: r.name, subject: mail.subject, text: mail.text });
+  if (!sent.ok) return { ok: false, error: sent.error, id: r.id };
+  markWelcomeSent(r.id);
+  return { ok: true, id: r.id, already: false };
+}
+
+
 module.exports = {
   COURSES, DEFAULT_CLOSE, digits, normalizePhone, phonesMatch, findByPhone, findByEmail, closeAt, isOpen, closeLabels,
   validate, validateQr, submit, submitQr, get, list, pendingCount, markNotified, discard, approve, reject,
   createLogin, generatePassword, storeWelcome, listWelcomes, getWelcome, markWelcomeSent,
+  firstName, composeWelcome, sendWelcome,
   pageData, rateLimited, resetRateLimit, isHoneypot, sectionForCode, seatCount, qrSource
 };

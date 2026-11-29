@@ -237,6 +237,67 @@ app.post('/api/logins/welcome/:id/sent', apiAuth, (req, res) => {
   const changed = enroll.markWelcomeSent(req.params.id);
   res.json({ ok: true, id: Number(req.params.id), sent: true, already: !changed });
 });
+// Read-only login status for one existing student (first name only — never email, phone, or password).
+app.get('/api/logins', apiAuth, (req, res) => {
+  const id = Number(req.query.student_id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'student_id is required' });
+  const st = db.prepare('SELECT id, name, status, user_id, email FROM students WHERE id=?').get(id);
+  if (!st) return res.status(404).json({ error: 'not found' });
+  const courses = db.prepare(`SELECT c.code FROM enrollments e JOIN sections sec ON sec.id=e.section_id JOIN courses c ON c.id=sec.course_id WHERE e.student_id=? ORDER BY c.code`).all(st.id).map(r => r.code);
+  const w = db.prepare('SELECT id, source, created_at, emailed_at FROM login_welcomes WHERE student_id=? ORDER BY id DESC LIMIT 1').get(st.id);
+  res.json({
+    student_id: st.id, first_name: enroll.firstName(st.name), status: st.status, has_login: !!st.user_id,
+    email_on_file: !!(st.email && String(st.email).trim()), courses,
+    welcome: w ? { id: w.id, source: w.source || null, created_at: w.created_at, sent: !!w.emailed_at, emailed_at: w.emailed_at || null } : null
+  });
+});
+// Create a login for an existing roster student (same as the admin "Create login" form). Never creates a second student.
+// confirmed_by_bruce:true is required. The site generates the password. send_welcome:true sends the standard Azeri
+// sign-in / change-password email now (same wording as routine bbi-new-student-login-welcome-email), from the
+// configured From address, not through the Outbox queue. include_nov24_notes adds one sentence about class notes.
+// dry_run:true validates and returns would_write without changing anything. Responses never include email or password.
+app.post('/api/logins', apiAuth, express.json({ limit: '50kb' }), async (req, res) => {
+  const b = req.body || {};
+  if (b.confirmed_by_bruce !== true) return res.status(400).json({ error: 'confirmed_by_bruce must be true (Bruce must have approved creating this login)' });
+  const id = Number(b.student_id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'student_id is required' });
+  const st = db.prepare('SELECT * FROM students WHERE id=?').get(id);
+  if (!st) return res.status(404).json({ error: 'not found' });
+  const email = String(b.email || '').trim().toLowerCase();
+  const sendWelcome = b.send_welcome === true;
+  const includeNotes = b.include_nov24_notes === true;
+  const first = enroll.firstName(st.name);
+  const courses = db.prepare(`SELECT c.code FROM enrollments e JOIN sections sec ON sec.id=e.section_id JOIN courses c ON c.id=sec.course_id WHERE e.student_id=? ORDER BY c.code`).all(st.id).map(r => r.code);
+  const summary = { student_id: st.id, first_name: first, courses, include_nov24_notes: includeNotes };
+  if (st.user_id) {
+    const w = db.prepare('SELECT id, emailed_at FROM login_welcomes WHERE student_id=? ORDER BY id DESC LIMIT 1').get(st.id);
+    if (b.dry_run) return res.json({ ok: true, dry_run: true, ...summary, has_login: true, would_create_login: false, would_send_welcome: !!(sendWelcome && w && !w.emailed_at), welcome_already_sent: !!(w && w.emailed_at) });
+    if (sendWelcome && w && !w.emailed_at) {
+      const r = await enroll.sendWelcome(w.id, { includeNov24Notes: includeNotes, by: String(b.by || 'assistant').slice(0, 60) });
+      if (!r.ok) return res.status(502).json({ ok: false, error: r.error, ...summary, has_login: true, login_created: false, welcome_sent: false });
+      db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'login.welcome.send', JSON.stringify({ student_id: st.id, welcome_id: w.id, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
+      return res.json({ ok: true, ...summary, has_login: true, login_created: false, welcome_sent: !r.already, welcome_already_sent: !!r.already, welcome_id: w.id });
+    }
+    return res.status(409).json({ error: 'This student already has a login.', ...summary, has_login: true, welcome_already_sent: !!(w && w.emailed_at) });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'A valid email is required for the login.' });
+  if (db.prepare('SELECT 1 FROM users WHERE lower(email)=?').get(email)) return res.status(409).json({ error: 'That email already has an account.', ...summary });
+  if (b.dry_run) return res.json({ ok: true, dry_run: true, ...summary, has_login: false, would_create_login: true, would_save_email: true, would_send_welcome: sendWelcome });
+  const pw = enroll.generatePassword();
+  const r = enroll.createLogin(st.id, { email, password: pw, name: st.name, source: 'api-create-login' });
+  if (!r.ok) return res.status((r.error || '').includes('already') ? 409 : 400).json({ error: r.error, ...summary });
+  const w = db.prepare('SELECT id FROM login_welcomes WHERE student_id=? AND emailed_at IS NULL ORDER BY id DESC LIMIT 1').get(st.id);
+  db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'student.login.create', JSON.stringify({ id: st.id, user_id: r.user_id, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
+  let welcome_sent = false, welcome_error = null;
+  if (sendWelcome && w) {
+    const s = await enroll.sendWelcome(w.id, { includeNov24Notes: includeNotes, by: String(b.by || 'assistant').slice(0, 60) });
+    if (s.ok && !s.already) welcome_sent = true;
+    else if (!s.ok) welcome_error = s.error;
+  }
+  const out = { ok: !welcome_error, ...summary, has_login: true, login_created: true, email_saved: true, user_id: r.user_id, welcome_id: w ? w.id : null, welcome_sent, include_nov24_notes: includeNotes };
+  if (welcome_error) { out.error = welcome_error; return res.status(502).json(out); }
+  res.json(out);
+});
 // Inbound homework email (Cloudflare Email Worker posts here). Never sends a reply.
 const INBOUND_TOKEN = () => process.env.INBOUND_EMAIL_TOKEN || '';
 const inboundAuth = (req, res, next) => {

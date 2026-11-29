@@ -132,4 +132,18 @@ function formatComposeFlash({ n, unmatched, skipped } = {}) {
   if (skipped && skipped.length) msg += ' Skipped (no email): ' + skipped.join(', ') + '.';
   return msg;
 }
-module.exports = { cfg, hasSmtp, canSendTransactional, sendTransactional, queue, list, counts, discard, edit, remove, send, verify, tplAssignment, tplReturned, normName, parseOpenings, composeItems, formatComposeFlash };
+// Send one message through the configured mail path (SMTP or SendGrid), not the Outbox queue.
+// Used for the new-student welcome when Bruce has approved sending it now. Obeys EMAIL_SENDING_ENABLED.
+async function sendDirect({ to, toName, subject, text }) {
+  const c = cfg();
+  const addr = String(to || '').trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(addr)) return { ok: false, error: 'bad address' };
+  if (!c.enabled) return { ok: false, error: 'Email sending is switched off (EMAIL_SENDING_ENABLED is not true).' };
+  if (!c.hasKey) return { ok: false, error: 'No mail credential configured (SMTP_USER/SMTP_PASS or SENDGRID_API_KEY).' };
+  if (addr.endsWith('.invalid')) return { ok: false, error: 'Test address; not sent.' };
+  try {
+    await deliver({ to: addr, toName: toName || '', subject, text });
+    return { ok: true };
+  } catch (e) { return { ok: false, error: String(e.message).slice(0, 200) }; }
+}
+module.exports = { cfg, hasSmtp, canSendTransactional, sendTransactional, sendDirect, queue, list, counts, discard, edit, remove, send, verify, tplAssignment, tplReturned, normName, parseOpenings, composeItems, formatComposeFlash };

@@ -55,5 +55,8 @@ Auth: same Bearer token as the other APIs (`HOMEWORK_API_TOKEN`).
 | --- | --- | --- |
 | GET | `/api/logins/welcome?pending=1` | `{ items: [...] }` — new logins not yet marked as emailed. Each item includes `id`, `student_id`, `user_id`, `email`, `name`, `temp_password`, `source`, `created_at`. Omit `pending=1` to list all (including already emailed). |
 | POST | `/api/logins/welcome/:id/sent` | Marks that row as emailed (`emailed_at` set). Idempotent. |
+| GET | `/api/logins?student_id=` | Login status for one existing student: first name, `has_login`, `email_on_file` (boolean only), classes, and whether a welcome row has been emailed. Never returns email, phone, or password. |
+| POST | `/api/logins` | **Only on Bruce's explicit word.** Create a login for an existing roster student (same as the admin “Create login” form). `{confirmed_by_bruce:true, student_id, email, send_welcome?, include_nov24_notes?, dry_run?, by?}`. Never creates a second student. The site generates a 12+ character temporary password. `send_welcome:true` sends the standard Azeri sign-in / change-password email now (same wording as routine `bbi-new-student-login-welcome-email`) from the configured From address, not through the Outbox. `include_nov24_notes:true` adds one short sentence that the Nov 24 class notes are in Dərs xülasələri. If the student already has a login and a pending welcome, `send_welcome:true` sends that pending email and does not create another login. `dry_run:true` returns `would_write` and changes nothing. The response never includes email or password. |
+
 
 Do not send email from the website. After the routine sends the welcome message, `POST` sent.
