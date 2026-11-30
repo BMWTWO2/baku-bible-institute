@@ -29,7 +29,7 @@
 <div class="list rise d3"><% if (!mine.length) { %><p class="muted">Hələ tapşırıq göndərməmisiniz.</p><% } %><% mine.forEach(m=>{ %><article class="card"><p class="eyebrow"><%= m.course_code %> · <%= late.fmtBaku(m.submitted_at) %> (Bakı vaxtı)</p><h3><%= m.title %></h3>
 <span class="pill <%= SL[m.status][1] %>"><%= SL[m.status][0] %></span>
 <details><summary class="small">Göndərdiyiniz mətn</summary><p class="small" style="white-space:pre-wrap"><%= m.body %></p></details>
-<% if (m.due_at) { %><p class="small muted">Göndərilib: <%= late.fmtBaku(m.submitted_at) %> · <%= late.lateText(m.minutes_late,'az') %><% if (m.minutes_late) { %> (−<%= m.deduction_pct %>%)<% } %></p><% } %>
+<% if (m.due_at) { %><p class="small muted">Göndərilib: <%= late.fmtBaku(m.submitted_at) %> · <%= late.lateText(m.minutes_late,'az') %><% if (m.minutes_late && m.deduction_pct && !m.late_waived) { %> (−<%= m.deduction_pct %>%)<% } %></p><% } %>
 <% if (m.status==='returned') { %><div class="feedback" lang="az"><b>Müəllimin rəyi</b><p><%= m.return_az %></p>
 <% if (m.final_score!=null) { %><p><b>Bal: <%= m.final_score %><%= m.max_points!=null ? ' / ' + m.max_points : '' %></b><% if (m.minutes_late && m.deduction_points && !m.score_overridden) { %> <span class="small">(<%= m.raw_score %> bal − gecikməyə görə <%= m.deduction_points %> bal, <%= m.deduction_pct %>%)</span><% } %></p><% } %></div><% } %></article><% }) %></div>
 <%- include('../partials/foot') %>

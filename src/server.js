@@ -42,7 +42,7 @@ const apiAuth = (req, res, next) => {
   const got = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (got.length !== t.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(t))) return res.status(401).json({ error: 'unauthorized' });
   next(); };
-const apiItem = s => ({ id: s.id, status: s.status, course_code: s.course_code, title: s.title, assignment_id: s.assignment_id, due_baku: s.due_at ? late.fmtBaku(s.due_at) : null, minutes_late: s.minutes_late, deduction_pct: s.deduction_pct, max_points: s.max_points, raw_score: s.raw_score, final_score: s.final_score, student_first_name: String(s.student_name || '').split(' ')[0], lang: s.lang, body: s.body,
+const apiItem = s => ({ id: s.id, status: s.status, course_code: s.course_code, title: s.title, assignment_id: s.assignment_id, due_baku: s.due_at ? late.fmtBaku(s.due_at) : null, minutes_late: s.minutes_late, deduction_pct: s.deduction_pct, late_waived: s.late_waived ? 1 : 0, max_points: s.max_points, raw_score: s.raw_score, final_score: s.final_score, student_first_name: String(s.student_name || '').split(' ')[0], lang: s.lang, body: s.body,
   translation_en: s.translation_en, draft_en: s.draft_en, final_en: s.final_en, approved_at: s.approved_at, submitted_at: s.submitted_at });
 const api = express.Router(); api.use(express.json({ limit: '200kb' }), apiAuth);
 api.get('/status', (req, res) => res.json({ counts: hw.counts(), builtInAi: hw.llmEnabled(), durable: persist.status().durable }));
@@ -176,7 +176,9 @@ api.get('/:id/draft', (req, res) => { const s = hw.get(req.params.id); if (!s) r
   res.json({ id: s.id, status: s.status, lang: s.lang, student_first_name: String(s.student_name || '').split(' ')[0],
     course_code: s.course_code, title: s.title, translation_en: s.translation_en || null, draft_en: s.draft_en || null,
     final_en: s.final_en || null, return_az: s.return_az || null, drafted_by: s.drafted_by || null, drafted_at: s.drafted_at || null,
-    raw_score: s.raw_score ?? null, final_score: s.final_score ?? null, max_points: s.max_points ?? null, gradebook_points }); });
+    minutes_late: s.minutes_late ?? 0, deduction_pct: s.deduction_pct ?? 0, late_waived: s.late_waived ? 1 : 0,
+    raw_score: s.raw_score ?? null, deduction_points: s.deduction_points ?? null, final_score: s.final_score ?? null,
+    score_overridden: s.score_overridden || 0, max_points: s.max_points ?? null, gradebook_points }); });
 api.post('/:id/draft', (req, res) => { const s = hw.get(req.params.id); if (!s) return res.status(404).json({ error: 'not found' });
   const draft = String(req.body?.draft_en || '').trim(); const tr = String(req.body?.translation_en || '').trim();
   if (!draft) return res.status(400).json({ error: 'draft_en is required' });
@@ -194,6 +196,18 @@ api.post('/:id/approve', (req, res) => {
   res.json(r);
 });
 api.get('/needs-azeri', (req, res) => res.json({ items: hw.byStatus('approved_by_bruce').map(apiItem) }));
+api.post('/:id/waive-late', (req, res) => {
+  const b = req.body || {}; const s = hw.get(req.params.id); if (!s) return res.status(404).json({ error: 'not found' });
+  if (b.waived !== true) return res.status(400).json({ error: 'waived must be true' });
+  if (s.status === 'returned') return res.status(409).json({ error: 'already returned to the student', status: s.status });
+  const would = { status: s.status, late_waived: 1, minutes_late: s.minutes_late, deduction_pct: 0, raw_score: s.raw_score,
+    deduction_points: (s.raw_score != null && s.max_points != null && !s.score_overridden) ? 0 : s.deduction_points,
+    final_score: (s.raw_score != null && s.max_points != null && !s.score_overridden) ? Number(s.raw_score) : s.final_score,
+    score_overridden: s.score_overridden || 0, note_en_updated: b.note_en !== undefined };
+  if (b.dry_run) return res.json({ ok: true, dry_run: true, id: s.id, would_write: would });
+  const r = hw.waiveLate(s.id, { note_en: b.note_en, by: b.by }); if (!r.ok) return res.status(r.code).json({ error: r.error, status: r.status || null });
+  res.json(r);
+});
 api.post('/:id/return', (req, res) => { const s = hw.get(req.params.id); if (!s) return res.status(404).json({ error: 'not found' });
   const az = String(req.body?.return_az || '').trim(); if (!az) return res.status(400).json({ error: 'return_az is required' });
   if (s.status !== 'approved_by_bruce') return res.status(409).json({ error: 'refused: Bruce has not approved this correction', status: s.status });
@@ -625,8 +639,9 @@ app.post('/admin/assignments/:id', T, (req, res) => { const a = db.prepare('SELE
     db.transaction(() => { db.prepare('UPDATE assignments SET title_az=?, instructions_az=?, due_date=?, due_at=?, max_points=?, late_policy=? WHERE id=?').run(v.title, v.instructions, v.dueDate, v.due, v.max, v.policy, a.id);
       if (a.grade_item_id) db.prepare('UPDATE grade_items SET title=?, max_points=?, due_date=? WHERE id=?').run(v.title, v.max, v.dueDate, a.grade_item_id);
       // Re-time submissions that Bruce has not approved yet.
-      for (const h of db.prepare(`SELECT id, submitted_at FROM hw_submissions WHERE assignment_id=? AND status IN ('submitted','drafted')`).all(a.id)) { const m = late.minutesLate(v.due, h.submitted_at);
-        db.prepare('UPDATE hw_submissions SET due_at=?, max_points=?, late_policy=?, minutes_late=?, deduction_pct=? WHERE id=?').run(v.due, v.max, v.policy, m, late.deductionPct(m, v.policy), h.id); } })();
+      for (const h of db.prepare(`SELECT id, submitted_at, late_waived FROM hw_submissions WHERE assignment_id=? AND status IN ('submitted','drafted')`).all(a.id)) { const m = late.minutesLate(v.due, h.submitted_at);
+        const pct = h.late_waived ? 0 : late.deductionPct(m, v.policy);
+        db.prepare('UPDATE hw_submissions SET due_at=?, max_points=?, late_policy=?, minutes_late=?, deduction_pct=? WHERE id=?').run(v.due, v.max, v.policy, m, pct, h.id); } })();
     audit(req, 'assignment.update', { id: a.id }); flash(req, 'Assignment updated.');
   } catch (e) { flash(req, 'Not saved: ' + e.message); } res.redirect('/admin/assignments'); });
 // Lessons (class-session summaries) and five-question assignments. Drafts are invisible to students until published here.

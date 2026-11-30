@@ -2,6 +2,9 @@
 // submitted -> drafted -> approved_by_bruce -> returned. Nothing reaches the student until Bruce
 // edits and approves the English correction AND the Azeri version has been produced.
 const db = require('./db'); const late = require('./late');
+if (!db.prepare('PRAGMA table_info(hw_submissions)').all().some(x => x.name === 'late_waived'))
+  db.exec('ALTER TABLE hw_submissions ADD COLUMN late_waived INTEGER NOT NULL DEFAULT 0');
+const effectivePct = s => s && s.late_waived ? 0 : (Number(s && s.deduction_pct) || 0);
 const STATUSES = ['submitted', 'drafted', 'approved_by_bruce', 'returned'];
 const now = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
 function detectLang(text) {
@@ -10,7 +13,7 @@ function detectLang(text) {
   if (/[а-яё]/i.test(t)) return 'ru';
   return 'en';
 }
-const cols = `id, assignment_id, due_at, max_points, late_policy, minutes_late, deduction_pct, raw_score, deduction_points, final_score, score_overridden, student_id, student_name, course_code, title, body, lang, status, translation_en, draft_en, drafted_by, drafted_at, final_en, approved_by, approved_at, return_az, returned_by, returned_at, submitted_at, updated_at, source, media_note, source_ref`;
+const cols = `id, assignment_id, due_at, max_points, late_policy, minutes_late, deduction_pct, late_waived, raw_score, deduction_points, final_score, score_overridden, student_id, student_name, course_code, title, body, lang, status, translation_en, draft_en, drafted_by, drafted_at, final_en, approved_by, approved_at, return_az, returned_by, returned_at, submitted_at, updated_at, source, media_note, source_ref`;
 const get = id => db.prepare(`SELECT ${cols}, student_email FROM hw_submissions WHERE id=?`).get(id);
 const all = () => db.prepare(`SELECT ${cols} FROM hw_submissions ORDER BY CASE status WHEN 'drafted' THEN 0 WHEN 'submitted' THEN 1 WHEN 'approved_by_bruce' THEN 2 ELSE 3 END, submitted_at DESC`).all();
 const byStatus = s => db.prepare(`SELECT ${cols} FROM hw_submissions WHERE status=? ORDER BY submitted_at`).all(s);
@@ -31,7 +34,7 @@ function setMediaNote(id, note) {
 function setAssignment(id, assignment) {
   const s = get(id); if (!s || s.status === 'returned' || !assignment) return false;
   const due = assignment.due_at || null; const min = due ? late.minutesLate(due, s.submitted_at) : 0;
-  const policy = assignment.late_policy || late.DEFAULT_POLICY; const pct = due ? late.deductionPct(min, policy) : 0;
+  const policy = assignment.late_policy || late.DEFAULT_POLICY; const pct = s.late_waived ? 0 : (due ? late.deductionPct(min, policy) : 0);
   const title = assignment.title_az || s.title; const code = assignment.code || s.course_code;
   return db.prepare(`UPDATE hw_submissions SET assignment_id=?, course_code=?, title=?, due_at=?, max_points=?, late_policy=?, minutes_late=?, deduction_pct=?, updated_at=? WHERE id=? AND status IN ('submitted','drafted','approved_by_bruce')`)
     .run(assignment.id, code, title, due, assignment.max_points ?? null, policy, min, pct, now(), id).changes === 1;
@@ -40,7 +43,7 @@ function setAssignment(id, assignment) {
 function scoreFor(s, raw, override) {
   if (raw == null && override == null) return { raw_score: null, deduction_points: null, final_score: null, score_overridden: 0 };
   const r = raw == null ? null : Number(raw);
-  const d = r == null || s.max_points == null ? { deduction_points: 0, final: r } : late.applyDeduction(r, s.max_points, s.deduction_pct);
+  const d = r == null || s.max_points == null ? { deduction_points: 0, final: r } : late.applyDeduction(r, s.max_points, effectivePct(s));
   return override == null ? { raw_score: r, deduction_points: d.deduction_points, final_score: d.final, score_overridden: 0 } : { raw_score: r, deduction_points: d.deduction_points, final_score: Number(override), score_overridden: 1 };
 }
 // (b) English translation + English correction draft. Allowed only before Bruce approves.
@@ -70,7 +73,7 @@ function setReturn(id, return_az, by) {
     if (!ok) return false;
     const s = get(id); const a = s.assignment_id ? db.prepare('SELECT grade_item_id FROM assignments WHERE id=?').get(s.assignment_id) : null;
     if (a?.grade_item_id && s.student_id && s.final_score != null) {
-      const note = s.minutes_late ? `Ev tapşırığı · gecikmə −${s.deduction_pct}%` : 'Ev tapşırığı';
+      const note = (s.minutes_late && effectivePct(s)) ? `Ev tapşırığı · gecikmə −${effectivePct(s)}%` : 'Ev tapşırığı';
       db.prepare(`INSERT INTO grades (grade_item_id, student_id, points, comment, source) VALUES (?,?,?,?, 'homework') ON CONFLICT(grade_item_id, student_id) DO UPDATE SET points=excluded.points, comment=excluded.comment, source='homework', updated_at=CURRENT_TIMESTAMP`)
         .run(a.grade_item_id, s.student_id, s.final_score, note);
     }
@@ -129,4 +132,22 @@ function applyApprove(plan) {
   const s = get(plan.id);
   return { ok: true, id: s.id, status: s.status, raw_score: s.raw_score, deduction_points: s.deduction_points, final_score: s.final_score, score_overridden: s.score_overridden, approved_by: s.approved_by, approved_at: s.approved_at };
 }
-module.exports = { scoreFor, STATUSES, detectLang, get, all, byStatus, forStudent, counts, create, setMediaNote, setAssignment, setDraft, saveEdit, approve, unapprove, setReturn, remove, llmEnabled, autoDraft, autoReturn, planApprove, applyApprove };
+
+// Per-submission late-penalty waiver. Does not approve, return, or change review text unless note_en is given.
+function waiveLate(id, { note_en, by } = {}) {
+  const s = get(id); if (!s) return { ok: false, code: 404, error: 'not found' };
+  if (s.status === 'returned') return { ok: false, code: 409, error: 'already returned to the student', status: s.status };
+  const sets = ['late_waived=1', 'deduction_pct=0', 'updated_at=?']; const args = [now()];
+  if (note_en !== undefined) { sets.push('review_note=?'); args.push(String(note_en || '').trim().slice(0, 2000) || null); }
+  if (s.raw_score != null && s.max_points != null && !s.score_overridden) {
+    const d = late.applyDeduction(s.raw_score, s.max_points, 0);
+    sets.push('deduction_points=?', 'final_score=?'); args.push(d.deduction_points, d.final);
+  }
+  args.push(id);
+  const ok = db.prepare(`UPDATE hw_submissions SET ${sets.join(', ')} WHERE id=? AND status IN ('submitted','drafted','approved_by_bruce')`).run(...args).changes === 1;
+  if (!ok) return { ok: false, code: 409, error: 'could not waive late penalty', status: s.status };
+  const u = get(id);
+  return { ok: true, id: u.id, status: u.status, late_waived: 1, minutes_late: u.minutes_late, deduction_pct: u.deduction_pct,
+    raw_score: u.raw_score, deduction_points: u.deduction_points, final_score: u.final_score, score_overridden: u.score_overridden || 0, waived_by: String(by || 'assistant').slice(0, 60) };
+}
+module.exports = { scoreFor, effectivePct, STATUSES, detectLang, get, all, byStatus, forStudent, counts, create, setMediaNote, setAssignment, setDraft, saveEdit, approve, unapprove, setReturn, remove, llmEnabled, autoDraft, autoReturn, planApprove, applyApprove, waiveLate };

@@ -26,10 +26,10 @@
 <% if (s.status==='approved_by_bruce') { %><p class="note">Approved by <%= s.approved_by %> at <%= s.approved_at %>. Waiting for the Azeri translation; then the student will see it. You can still edit and re-approve, or withdraw approval.</p><% } %>
 <form method="post" action="/admin/homework/anytime/<%= s.id %>/approve"><input type="hidden" name="_csrf" value="<%= csrf %>">
 <textarea name="final_en" lang="en" rows="16" <%= locked?'readonly':'' %>><%= s.final_en || s.draft_en || '' %></textarea>
-<% const ded = s.max_points!=null && s.raw_score!=null ? late.applyDeduction(s.raw_score, s.max_points, s.deduction_pct) : null; %>
+<% const dedPct = s.late_waived ? 0 : s.deduction_pct; const ded = s.max_points!=null && s.raw_score!=null ? late.applyDeduction(s.raw_score, s.max_points, dedPct) : null; %>
 <div class="card" style="margin:10px 0;padding:12px"><h3>Grade<% if (s.max_points!=null) { %> (out of <%= s.max_points %>)<% } %></h3>
 <% if (s.due_at) { %><p class="small">Due <b><%= late.fmtBaku(s.due_at) %></b> Baku · submitted <b><%= late.fmtBaku(s.submitted_at) %></b> Baku ·
-<% if (s.minutes_late) { %><span class="pill red"><%= late.lateText(s.minutes_late) %> (<%= s.minutes_late %> min) → −<%= s.deduction_pct %>% of max = −<%= late.round1(s.deduction_pct/100*s.max_points) %> pts</span><% } else { %><span class="pill green">On time</span><% } %></p>
+<% if (s.late_waived) { %><span class="pill green"><%= s.minutes_late ? late.lateText(s.minutes_late) + ' (late penalty waived)' : 'Late penalty waived' %></span><% } else if (s.minutes_late) { %><span class="pill red"><%= late.lateText(s.minutes_late) %> (<%= s.minutes_late %> min) → −<%= s.deduction_pct %>% of max = −<%= late.round1(s.deduction_pct/100*s.max_points) %> pts</span><% } else { %><span class="pill green">On time</span><% } %></p>
 <p class="small muted">Policy: <%= s.late_policy %></p><% } else { %><p class="small muted">Free homework (no assignment / no due date) — no late deduction<%= s.max_points==null ? '; score optional' : '' %>.</p><% } %>
 <div class="row"><label>Raw score<input class="num" type="number" name="raw_score" min="0" <%= s.max_points!=null ? 'max='+s.max_points : '' %> step="0.5" value="<%= s.raw_score ?? (qa && qa.suggested_points!=null ? qa.suggested_points : '') %>" <%= locked?'readonly':'' %>></label>
 <label>Final score override (optional)<input class="num" type="number" name="final_override" min="0" step="0.5" value="<%= s.score_overridden ? s.final_score : '' %>" <%= locked?'readonly':'' %>></label></div>
