@@ -201,8 +201,21 @@ try {
   assert.equal(d1again.j.would_update.length, 0); assert.equal(d1again.j.skipped.length, 1);
   const d1id = d1list.j.items[0].id;
   let d1send = await api('/outbox/send', { confirmed_by_bruce: true, ids: [d1id], dry_run: true });
-  assert.equal(d1send.status, 200); assert.equal(d1send.j.would_send.length, 0); assert.equal(d1send.j.refused.length, 1);
+  assert.equal(d1send.status, 200); assert.equal(d1send.j.would_send.length, 1); assert.equal(d1send.j.would_send[0].first_name, 'Aysel'); assert.equal(d1send.j.refused.length, 0);
   assert.equal(db.prepare('SELECT status FROM email_outbox WHERE id=?').get(d1id).status, 'pending');
-  step('API outbox edit: only dec1-participation, dry-run writes nothing, first-person voice (mənimlə, edəcəyəm), keeps opening, lists body without addresses, re-run skips, send still refuses, nothing sent');
+  db.prepare("INSERT INTO email_outbox (to_email, to_name, subject, body_text, kind, ref, status) VALUES ('g2@test.invalid','Gabrylla','s','t','notice','notice:dec1-participation:2','pending')").run();
+  const g2 = db.prepare("SELECT id FROM email_outbox WHERE to_email='g2@test.invalid'").get().id;
+  let g2b = await api('/outbox/send', { confirmed_by_bruce: true, ids: [g2], dry_run: true });
+  assert.equal(g2b.j.would_send.length, 0); assert.equal(g2b.j.refused.length, 1); assert.match(g2b.j.refused[0].error, /excluded/);
+  db.prepare("INSERT INTO email_outbox (to_email, to_name, subject, body_text, kind, ref, status) VALUES ('e1@test.invalid','Elshan Abdullayev','s','t','notice','notice:dec1-participation:2','pending'), ('e2@test.invalid','Elshan Abdullayev','s','t','notice','notice:nov24-thg-notes:1','pending')").run();
+  const elshanDec1 = db.prepare("SELECT id FROM email_outbox WHERE to_email='e1@test.invalid'").get().id;
+  const elshanNov24 = db.prepare("SELECT id FROM email_outbox WHERE to_email='e2@test.invalid'").get().id;
+  let e1d = await api('/outbox/send', { confirmed_by_bruce: true, ids: [elshanDec1], dry_run: true });
+  assert.equal(e1d.j.would_send.length, 1); assert.equal(e1d.j.would_send[0].first_name, 'Elshan'); assert.equal(e1d.j.refused.length, 0);
+  let e2d = await api('/outbox/send', { confirmed_by_bruce: true, ids: [elshanNov24], dry_run: true });
+  assert.equal(e2d.j.would_send.length, 0); assert.equal(e2d.j.refused.length, 1); assert.match(e2d.j.refused[0].error, /excluded/);
+  assert.equal(db.prepare('SELECT status FROM email_outbox WHERE id=?').get(d1id).status, 'pending');
+  assert.equal(JSON.stringify(d1send.j).includes('@test.invalid'), false);
+  step('API outbox edit and send: first-person dec1 drafts, dry-run writes nothing, send accepts approved dec1 ids, Gabrylla refused, Elshan allowed only for dec1, nothing sent');
   console.log('qa-portal: all checks passed');
 } finally { child.kill('SIGTERM'); fs.rmSync(dir, { recursive: true, force: true }); }
