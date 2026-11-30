@@ -173,5 +173,31 @@ try {
   let blk = await api('/outbox/send', { confirmed_by_bruce: true, ids: [gid], dry_run: true }); assert.equal(blk.j.refused.length, 1); assert.match(blk.j.refused[0].error, /excluded/);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM email_outbox WHERE status='sent' AND id=?").get(nid).n, 1);
   step('API outbox send: token + confirmed_by_bruce, only Nov 24 refs, dry-run and 409 send nothing, sending-off fails without changing status, already-sent is skipped, Gabrylla refused, no addresses in responses');
+
+  const dec1Body = 'Aysel, sizi yenidən dərsdə görmək mənim üçün bir sevincdir.\n\n1 dekabr, çərşənbə axşamı dərsimizdə keçən həftə oxumağınız üçün verdiyim ayələri müzakirə edəcəyik.\n\nBu ayələr bunlardır: Efeslilərə 6:24, 2 Salonikililərə 2:16, 1 Timoteyə 1:14 və 2 Yəhya 1:3.\n\nBu dərs tələbə iştirakı üçündür. Dərsdə səslə, yəni danışaraq, iştirakınız qiymətə daxil olacaq.\n\nSizi orada görməyə şadam.\n\nAllah sizinlə olsun.\nPastor Bruce Wright';
+  const dec1 = { course_codes: ['ECC 101'], ref: 'dec1-participation', subject: '1 dekabr dərsi: ayələr və iştirak', body_text: dec1Body, exclude_names: ['Murad'] };
+  let d1q = await api('/outbox/notices', dec1); assert.equal(d1q.status, 200); assert.equal(d1q.j.queued, 1);
+  assert.equal((await api('/outbox/notices/edit', { ref: 'nov24-ecc-notes', dry_run: true })).status, 400);
+  let d1dry = await api('/outbox/notices/edit', { ref: 'dec1-participation', dry_run: true });
+  assert.equal(d1dry.status, 200); assert.equal(d1dry.j.dry_run, true); assert.equal(d1dry.j.would_update.length, 1);
+  assert.match(d1dry.j.would_update[0].text, /Zəhmət olmasa, bu dörd ayədən birini seçin/);
+  assert.match(d1dry.j.would_update[0].text, /Aysel, sizi yenidən dərsdə görmək mənim üçün bir sevincdir/);
+  assert.match(d1dry.j.would_update[0].text, /2 Yəhya 1:3\.\n\nZəhmət olmasa, bu dörd ayədən birini seçin\. Onu digər tələbələrlə və Pastor Bruce ilə müzakirə etməyə hazır olun\.\n\nBu dərs tələbə iştirakı üçündür/);
+  const beforeEdit = db.prepare("SELECT body_text, status FROM email_outbox WHERE kind='notice' AND ref LIKE 'notice:dec1-participation:%'").get();
+  assert.equal(beforeEdit.status, 'pending'); assert.doesNotMatch(beforeEdit.body_text, /Zəhmət olmasa, bu dörd ayədən birini seçin/);
+  let d1edit = await api('/outbox/notices/edit', { ref: 'dec1-participation', by: 'test' });
+  assert.equal(d1edit.status, 200); assert.equal(d1edit.j.updated, 1); assert.equal(d1edit.j.status, 'pending');
+  let d1list = await api('/outbox/notices?ref=dec1-participation');
+  assert.equal(d1list.status, 200); assert.equal(d1list.j.items.length, 1); assert.equal(d1list.j.items[0].first_name, 'Aysel'); assert.equal(d1list.j.items[0].status, 'pending');
+  assert.match(d1list.j.items[0].body_text, /Aysel, sizi yenidən dərsdə görmək mənim üçün bir sevincdir/);
+  assert.match(d1list.j.items[0].body_text, /2 Yəhya 1:3\.\n\nZəhmət olmasa, bu dörd ayədən birini seçin\. Onu digər tələbələrlə və Pastor Bruce ilə müzakirə etməyə hazır olun\.\n\nBu dərs tələbə iştirakı üçündür/);
+  assert.equal(JSON.stringify(d1list.j).includes('@test.invalid'), false);
+  let d1again = await api('/outbox/notices/edit', { ref: 'dec1-participation', dry_run: true });
+  assert.equal(d1again.j.would_update.length, 0); assert.equal(d1again.j.skipped.length, 1);
+  const d1id = d1list.j.items[0].id;
+  let d1send = await api('/outbox/send', { confirmed_by_bruce: true, ids: [d1id], dry_run: true });
+  assert.equal(d1send.status, 200); assert.equal(d1send.j.would_send.length, 0); assert.equal(d1send.j.refused.length, 1);
+  assert.equal(db.prepare('SELECT status FROM email_outbox WHERE id=?').get(d1id).status, 'pending');
+  step('API outbox edit: only dec1-participation, dry-run writes nothing, inserts verse-choice sentences in place, keeps opening, lists body without addresses, re-run skips, send still refuses, nothing sent');
   console.log('qa-portal: all checks passed');
 } finally { child.kill('SIGTERM'); fs.rmSync(dir, { recursive: true, force: true }); }

@@ -112,16 +112,55 @@ api.post('/outbox/notices', (req, res) => { const b = req.body || {};
   let n = 0; for (const it of fresh) { if (outbox.queue({ to: it.to, name: it.name, subject: it.subject, text: it.text, kind: 'notice', ref })) n++; }
   db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'outbox.notices', JSON.stringify({ sections: ids, n, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
   res.json({ ok: true, queued: n, status: 'pending', ...summary }); });
-// List queued notices (first name, subject, status, id only — never addresses). Filter with ?ref=nov24-thg-notes,nov24-ecc-notes.
+// List queued notices (first name, subject, status, body, id only — never addresses).
+// Filter with ?ref=nov24-thg-notes, nov24-ecc-notes, and/or dec1-participation.
 api.get('/outbox/notices', (req, res) => {
-  const allowed = new Set(['nov24-thg-notes', 'nov24-ecc-notes']);
+  const allowed = new Set(['nov24-thg-notes', 'nov24-ecc-notes', 'dec1-participation']);
   const tags = [].concat(String(req.query.ref || req.query.refs || '').split(',')).map(x => x.trim()).filter(Boolean);
-  if (!tags.length || tags.some(t => !allowed.has(t))) return res.status(400).json({ error: 'ref must be nov24-thg-notes and/or nov24-ecc-notes' });
+  if (!tags.length || tags.some(t => !allowed.has(t))) return res.status(400).json({ error: 'ref must be nov24-thg-notes, nov24-ecc-notes, and/or dec1-participation' });
   const like = tags.map(() => "ref LIKE ?"); const params = tags.map(t => 'notice:' + t + ':%');
-  const rows = db.prepare(`SELECT id, to_name, subject, status, kind, ref, sent_at FROM email_outbox WHERE kind='notice' AND (${like.join(' OR ')}) ORDER BY ref, id`).all(...params);
+  const rows = db.prepare(`SELECT id, to_name, subject, body_text, status, kind, ref, sent_at FROM email_outbox WHERE kind='notice' AND (${like.join(' OR ')}) ORDER BY ref, id`).all(...params);
   const first = n => String(n || '').split(' ')[0];
-  const course = ref => /:nov24-thg-notes:/.test(ref) ? 'THG 101' : /:nov24-ecc-notes:/.test(ref) ? 'ECC 101' : null;
-  res.json({ items: rows.map(r => ({ id: r.id, first_name: first(r.to_name), subject: r.subject, status: r.status, course: course(r.ref), sent_at: r.sent_at || null })) });
+  const course = ref => /:nov24-thg-notes:/.test(ref) ? 'THG 101' : /:nov24-ecc-notes:/.test(ref) ? 'ECC 101' : /:dec1-participation:/.test(ref) ? null : null;
+  res.json({ items: rows.map(r => ({ id: r.id, first_name: first(r.to_name), subject: r.subject, status: r.status, course: course(r.ref), sent_at: r.sent_at || null, body_text: r.body_text || null })) });
+});
+// Update unsent dec1-participation Outbox drafts in place. Never sends. Inserts the verse-choice
+// sentences after the verse list and before the participation sentence. Unique openings and all
+// other text stay unchanged. Already-updated or already-sent rows are skipped. Gabrylla is refused.
+// dry_run:true previews and writes nothing.
+api.post('/outbox/notices/edit', (req, res) => {
+  const b = req.body || {};
+  const tag = String(b.ref || '').replace(/[^\w:.-]/g, '').slice(0, 60);
+  if (tag !== 'dec1-participation') return res.status(400).json({ error: 'ref must be dec1-participation' });
+  const INSERT = 'Zəhmət olmasa, bu dörd ayədən birini seçin. Onu digər tələbələrlə və Pastor Bruce ilə müzakirə etməyə hazır olun.';
+  const custom = String(b.insert_after_verses || '').trim();
+  if (custom && custom !== INSERT) return res.status(400).json({ error: 'insert_after_verses must be the approved verse-choice sentences, or omitted' });
+  const insert = INSERT;
+  const first = n => String(n || '').split(' ')[0];
+  const blocked = n => outbox.normName(first(n)) === outbox.normName('Gabrylla');
+  const participate = 'Bu dərs tələbə iştirakı üçündür.';
+  const rows = db.prepare(`SELECT id, to_name, subject, body_text, status, ref FROM email_outbox WHERE kind='notice' AND ref LIKE ? ORDER BY id`).all('notice:' + tag + ':%');
+  const would = [], skipped = [], refused = [];
+  for (const m of rows) {
+    const item = { id: m.id, first_name: first(m.to_name), subject: m.subject, status: m.status };
+    if (blocked(m.to_name)) { refused.push({ ...item, error: 'this student is excluded' }); continue; }
+    if (m.status === 'sent') { skipped.push({ ...item, reason: 'already sent' }); continue; }
+    if (!['pending', 'failed'].includes(m.status)) { refused.push({ ...item, error: 'not editable (status ' + m.status + ')' }); continue; }
+    const body = String(m.body_text || '');
+    if (body.includes(insert)) { skipped.push({ ...item, reason: 'already has the verse-choice sentences' }); continue; }
+    const iPart = body.indexOf(participate);
+    if (iPart < 0) { refused.push({ ...item, error: 'unexpected body shape' }); continue; }
+    const before = body.slice(0, iPart).replace(/\s+$/, '\n\n');
+    const after = body.slice(iPart);
+    would.push({ ...item, text: before + insert + '\n\n' + after });
+  }
+  if (b.dry_run) return res.json({ ok: true, dry_run: true, would_update: would.map(it => ({ id: it.id, first_name: it.first_name, subject: it.subject, status: it.status, text: it.text })), skipped, refused });
+  const hard = refused.filter(x => x.error !== 'this student is excluded');
+  if (hard.length) return res.status(409).json({ error: 'some drafts could not be edited', would_update: would.length, skipped, refused, updated: 0 });
+  let n = 0;
+  for (const it of would) { if (outbox.edit(it.id, it.subject, it.text)) n++; }
+  db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'outbox.notices.edit', JSON.stringify({ ref: tag, n, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
+  res.json({ ok: true, updated: n, status: 'pending', skipped, refused, preview: would.slice(0, 2).map(it => ({ first_name: it.first_name, text: it.text })) });
 });
 // Send ONLY the given Outbox ids, and only if they are the Nov 24 summary notices Bruce approved.
 // confirmed_by_bruce:true is required. Already-sent rows are skipped (never sent twice). Gabrylla and Elshan are refused.
