@@ -124,21 +124,34 @@ api.get('/outbox/notices', (req, res) => {
   const course = ref => /:nov24-thg-notes:/.test(ref) ? 'THG 101' : /:nov24-ecc-notes:/.test(ref) ? 'ECC 101' : /:dec1-participation:/.test(ref) ? null : null;
   res.json({ items: rows.map(r => ({ id: r.id, first_name: first(r.to_name), subject: r.subject, status: r.status, course: course(r.ref), sent_at: r.sent_at || null, body_text: r.body_text || null })) });
 });
-// Update unsent dec1-participation Outbox drafts in place. Never sends. Inserts the verse-choice
-// sentences after the verse list and before the participation sentence. Unique openings and all
-// other text stay unchanged. Already-updated or already-sent rows are skipped. Gabrylla is refused.
-// dry_run:true previews and writes nothing.
+// Update unsent dec1-participation Outbox drafts in place. Never sends. Puts the notice in
+// Pastor Bruce's first-person singular voice: the verse-choice sentences use "mənimlə" (with me),
+// and "müzakirə edəcəyik" becomes "müzakirə edəcəyəm". Unique openings, the verse list, the
+// participation-grading sentence, and the closing stay otherwise unchanged. Already-revised or
+// already-sent rows are skipped. Gabrylla is refused. dry_run:true previews and writes nothing.
 api.post('/outbox/notices/edit', (req, res) => {
   const b = req.body || {};
   const tag = String(b.ref || '').replace(/[^\w:.-]/g, '').slice(0, 60);
   if (tag !== 'dec1-participation') return res.status(400).json({ error: 'ref must be dec1-participation' });
-  const INSERT = 'Zəhmət olmasa, bu dörd ayədən birini seçin. Onu digər tələbələrlə və Pastor Bruce ilə müzakirə etməyə hazır olun.';
+  const INSERT = 'Zəhmət olmasa, bu dörd ayədən birini seçin. Onu digər tələbələrlə və mənimlə müzakirə etməyə hazır olun.';
+  const OLD_INSERT = 'Zəhmət olmasa, bu dörd ayədən birini seçin. Onu digər tələbələrlə və Pastor Bruce ilə müzakirə etməyə hazır olun.';
   const custom = String(b.insert_after_verses || '').trim();
-  if (custom && custom !== INSERT) return res.status(400).json({ error: 'insert_after_verses must be the approved verse-choice sentences, or omitted' });
-  const insert = INSERT;
+  if (custom && custom !== INSERT) return res.status(400).json({ error: 'insert_after_verses must be the approved first-person verse-choice sentences, or omitted' });
   const first = n => String(n || '').split(' ')[0];
   const blocked = n => outbox.normName(first(n)) === outbox.normName('Gabrylla');
   const participate = 'Bu dərs tələbə iştirakı üçündür.';
+  const revise = body => {
+    let text = String(body || '');
+    if (text.includes(OLD_INSERT)) text = text.split(OLD_INSERT).join(INSERT);
+    text = text.split('ayələri müzakirə edəcəyik').join('ayələri müzakirə edəcəyəm');
+    if (!text.includes(INSERT)) {
+      const iPart = text.indexOf(participate);
+      if (iPart < 0) return { error: 'unexpected body shape' };
+      const before = text.slice(0, iPart).replace(/\s+$/, '\n\n');
+      text = before + INSERT + '\n\n' + text.slice(iPart);
+    }
+    return { text };
+  };
   const rows = db.prepare(`SELECT id, to_name, subject, body_text, status, ref FROM email_outbox WHERE kind='notice' AND ref LIKE ? ORDER BY id`).all('notice:' + tag + ':%');
   const would = [], skipped = [], refused = [];
   for (const m of rows) {
@@ -146,13 +159,10 @@ api.post('/outbox/notices/edit', (req, res) => {
     if (blocked(m.to_name)) { refused.push({ ...item, error: 'this student is excluded' }); continue; }
     if (m.status === 'sent') { skipped.push({ ...item, reason: 'already sent' }); continue; }
     if (!['pending', 'failed'].includes(m.status)) { refused.push({ ...item, error: 'not editable (status ' + m.status + ')' }); continue; }
-    const body = String(m.body_text || '');
-    if (body.includes(insert)) { skipped.push({ ...item, reason: 'already has the verse-choice sentences' }); continue; }
-    const iPart = body.indexOf(participate);
-    if (iPart < 0) { refused.push({ ...item, error: 'unexpected body shape' }); continue; }
-    const before = body.slice(0, iPart).replace(/\s+$/, '\n\n');
-    const after = body.slice(iPart);
-    would.push({ ...item, text: before + insert + '\n\n' + after });
+    const r = revise(m.body_text);
+    if (r.error) { refused.push({ ...item, error: r.error }); continue; }
+    if (r.text === String(m.body_text || '')) { skipped.push({ ...item, reason: 'already in first-person voice' }); continue; }
+    would.push({ ...item, text: r.text });
   }
   if (b.dry_run) return res.json({ ok: true, dry_run: true, would_update: would.map(it => ({ id: it.id, first_name: it.first_name, subject: it.subject, status: it.status, text: it.text })), skipped, refused });
   const hard = refused.filter(x => x.error !== 'this student is excluded');
