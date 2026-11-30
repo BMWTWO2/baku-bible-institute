@@ -2,7 +2,7 @@ const path = require('path'); const crypto = require('crypto');
 const express = require('express'); const bcrypt = require('bcryptjs');
 const db = require('./db'); const wa = require('./whatsapp'); const bots = require('./bots'); const { draftCorrection } = require('./azeri'); const notes = require('./notes');
 const hw = require('./homework'); const outbox = require('./outbox'); const grades = require('./grades'); const late = require('./late'); const persist = require('./persist'); const inbound = require('./inbound'); const sessions = require('./sessions'); const attqr = require('./attqr'); const lessons = require('./lessons');
-const enroll = require('./enroll'); const pwreset = require('./pwreset');
+const enroll = require('./enroll'); const pwreset = require('./pwreset'); const letters = require('./letters');
 
 const app = express(); const PORT = Number(process.env.PORT || 3050);
 const DEMO = process.env.DEMO_MODE != null ? process.env.DEMO_MODE !== 'false' : process.env.NODE_ENV !== 'production';
@@ -46,6 +46,18 @@ const apiItem = s => ({ id: s.id, status: s.status, course_code: s.course_code, 
   translation_en: s.translation_en, draft_en: s.draft_en, final_en: s.final_en, approved_at: s.approved_at, submitted_at: s.submitted_at });
 const api = express.Router(); api.use(express.json({ limit: '200kb' }), apiAuth);
 api.get('/status', (req, res) => res.json({ counts: hw.counts(), builtInAi: hw.llmEnabled(), durable: persist.status().durable }));
+// Post a letter or message to a student's /telebe page and queue (never auto-send) a short
+// first-person Azeri notice. Recipients are resolved on the server; responses carry a first name only.
+// dry_run:true previews and writes nothing. Existing letters are never backfilled. LETTER_POSTED_AUTO_SEND
+// stays off unless Bruce later explicitly approves turning it on.
+api.post('/letters', async (req, res) => {
+  const b = req.body || {};
+  const r = letters.post({ student_name: b.student_name, kind: b.kind, title: b.title, body_az: b.body_az, by: b.by, source_ref: b.source_ref, dry_run: !!b.dry_run });
+  if (!r.ok) return res.status(r.code || 400).json({ error: r.error });
+  if (r.auto_send && r.notice && r.notice.id) await letters.maybeAutoSend(r.notice.id, String(b.by || 'assistant').slice(0, 60));
+  const notice = r.notice ? { id: r.notice.id || null, kind: r.notice.kind || (r.would_write && r.would_write.notice && r.would_write.notice.kind) || null, status: r.notice.status || 'pending', queued: !!r.notice.queued, reused: !!r.notice.reused, skipped: r.notice.skipped || null } : (r.would_write ? { would_queue: r.would_write.notice, status: 'pending' } : null);
+  res.json({ ok: true, dry_run: !!r.dry_run, id: r.id || null, first_name: r.first_name, kind: r.kind, notice, sent: false, auto_send_flag: letters.autoSendEnabled() });
+});
 api.get('/needs-draft', (req, res) => { const qa = new Set(lessons.needsReview()); res.json({ items: hw.byStatus('submitted').filter(s => !qa.has(s.id)).map(apiItem) }); });
 // ---- Lessons → five questions → per-answer review → overview (see docs/HOMEWORK_API.md "Assignment portal") ----
 const BASE_URL = req => process.env.PUBLIC_URL || (process.env.NODE_ENV === 'production' ? 'https://bakubibleinstitute.org' : `${req.protocol}://${req.get('host')}`);
@@ -482,7 +494,8 @@ app.get('/admin/students/:id', A, (req, res) => {
     enr: db.prepare(`SELECT e.*, c.code, c.title, sec.id section_id FROM enrollments e JOIN sections sec ON sec.id=e.section_id JOIN courses c ON c.id=sec.course_id WHERE e.student_id=?`).all(s.id),
     att: db.prepare(`SELECT a.*, cs.session_date, c.code FROM attendance a JOIN class_sessions cs ON cs.id=a.session_id JOIN sections sec ON sec.id=cs.section_id JOIN courses c ON c.id=sec.course_id WHERE a.student_id=? ORDER BY cs.session_date DESC`).all(s.id),
     grades: db.prepare(`SELECT g.*, gi.title, gi.max_points, gi.weight, c.code FROM grades g JOIN grade_items gi ON gi.id=g.grade_item_id JOIN sections sec ON sec.id=gi.section_id JOIN courses c ON c.id=sec.course_id WHERE g.student_id=?`).all(s.id),
-    msgs: db.prepare(`SELECT * FROM whatsapp_messages WHERE student_id=? ORDER BY received_at DESC`).all(s.id) });
+    msgs: db.prepare(`SELECT * FROM whatsapp_messages WHERE student_id=? ORDER BY received_at DESC`).all(s.id),
+    letters: letters.forStudent(s.id) });
 });
 app.post('/admin/students/:id', A, (req, res) => { const b = req.body;
   db.prepare('UPDATE students SET name=?, preferred_language=?, phone=?, whatsapp_phone=?, email=?, status=?, notes=? WHERE id=?').run(b.name, b.preferred_language || 'az', b.phone || null, b.whatsapp_phone || null, b.email || null, b.status, b.notes || null, req.params.id);
@@ -494,6 +507,15 @@ app.post('/admin/students/:id/login', A, (req, res) => {
   if (!r.ok) { flash(req, r.error); return res.redirect('/admin/students/' + req.params.id); }
   audit(req, 'student.login.create', { id: Number(req.params.id), user_id: r.user_id });
   flash(req, 'Login created. The welcome email will go out at the next scheduled send (the temporary password is not shown here).');
+  res.redirect('/admin/students/' + req.params.id);
+});
+app.post('/admin/students/:id/letters', A, async (req, res) => {
+  const r = letters.post({ studentId: Number(req.params.id), kind: req.body.kind, title: req.body.title, body_az: req.body.body_az, by: req.session.user.name });
+  if (!r.ok) { flash(req, r.error || 'Could not post the letter.'); return res.redirect('/admin/students/' + req.params.id); }
+  if (r.auto_send && r.notice && r.notice.id) await letters.maybeAutoSend(r.notice.id, req.session.user.name);
+  const q = r.notice && r.notice.queued ? ' A notification is waiting in the Outbox — nothing has been sent.' : (r.notice && r.notice.reused ? ' A notice for this item was already in the Outbox; nothing new was queued.' : ' No notification was queued (this student has no email).');
+  audit(req, 'letter.post', { student_id: Number(req.params.id), letter_id: r.id, kind: r.kind });
+  flash(req, 'Letter posted to the student page.' + q);
   res.redirect('/admin/students/' + req.params.id);
 });
 app.get('/admin/enrollments', A, (req, res) => res.render('admin/enrollments', { title: 'Enrollment requests', wide: true, rows: enroll.list() }));
@@ -911,6 +933,7 @@ app.get('/telebe', S, (req, res) => { const s = me(req); if (!s) return res.rend
     courses: (() => { const mineC = db.prepare(`SELECT c.code, c.title_az, c.title FROM enrollments e JOIN sections sec ON sec.id=e.section_id JOIN courses c ON c.id=sec.course_id WHERE e.student_id=? ORDER BY c.code`).all(s.id);
       return mineC.length ? mineC : db.prepare('SELECT code, title_az, title FROM courses ORDER BY code').all(); })(),
     late, nowIso: new Date().toISOString(),
+    letters: letters.forStudent(s.id),
     hw: db.prepare(`SELECT a.*, c.code, (SELECT COUNT(*) FROM hw_submissions h WHERE h.assignment_id=a.id AND h.student_email=?) nmine FROM assignments a JOIN sections sec ON sec.id=a.section_id JOIN courses c ON c.id=sec.course_id JOIN enrollments e ON e.section_id=sec.id AND e.student_id=? WHERE COALESCE(a.published,1)=1 ORDER BY COALESCE(a.due_at, a.due_date)`).all(String(req.session.user.email).toLowerCase(), s.id) }); });
 // Submit for a specific assignment. Never blocked by the due date; late work gets the assignment's deduction.
 // Five-question assignments: the student reads the class summary and answers three of the five questions.

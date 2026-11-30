@@ -11,8 +11,9 @@
    correction, enters the raw score (late deduction applied automatically; final score can be overridden),
    ticks "I have reviewed and edited", clicks **Approve** → `approved_by_bruce`. He can withdraw approval.
 4. **Azeri return**: Bruce's approved English is translated into Azeri → `returned`. Only now does the
-   student see the feedback and score, and the score is written to the gradebook. An Azeri email notice is queued
-   in `/admin/outbox` and is sent only if Bruce clicks Send there.
+   student see the feedback and score, and the score is written to the gradebook. A short first-person Azeri
+   notice (the letter is waiting on `/telebe`) is queued in `/admin/outbox` and is sent only if Bruce clicks Send there.
+   If a notice for that submission is already pending or sent, a second one is not queued.
 
 ## Assignments and late policy
 `/admin/assignments` (admin/teacher): class, Azeri title, instructions, **due date + time in Baku time
@@ -33,7 +34,8 @@ JSON in, JSON out. Base: `https://bakubibleinstitute.org/api/homework`.
 | POST | `/:id/approve` | body `{score, reviewed:true, dry_run?, by?}`. Same validation and writes as the admin Approve form. Requires `reviewed === true` and a score in range. Only `drafted` items. `dry_run:true` validates and returns `would_write` without changing anything. |
 | POST | `/:id/waive-late` | body `{waived:true, note_en?, dry_run?, by?}`. Per-submission late-penalty waiver. Sets `late_waived` and `deduction_pct` to 0; does not approve, return, or change the student letter. Optional `note_en` updates only the staff review note. Refused (409) if already returned. `dry_run:true` returns `would_write` and changes nothing. |
 | GET | `/needs-azeri` | `{items:[…]}` with status `approved_by_bruce`, including Bruce's `final_en` and `final_score` |
-| POST | `/:id/return` | body `{return_az, by?}`. **Refused (409) unless status is `approved_by_bruce`.** Sets `returned` |
+| POST | `/letters` | body `{student_name, body_az, title?, kind: "letter"\| "message", dry_run?, by?}`. Post a letter or message to that student's `/telebe` page and queue (never send) a short first-person Azeri notice, kind `letter_posted`, ref `letter:{id}`. Recipients are resolved on the server from the roster (full name preferred; first name only if unique). Responses carry a first name only — never email or phone. `dry_run:true` previews the letter and the notice text and writes nothing. Existing letters are never backfilled. `LETTER_POSTED_AUTO_SEND` defaults off. |
+| POST | `/:id/return` | body `{return_az, by?}`. **Refused (409) unless status is `approved_by_bruce`.** Sets `returned`. Queues a short first-person notice (kind `homework_returned`, ref `hw:{id}`) unless one already exists for that ref. |
 
 Items carry only the student's first name, never email or phone.
 

@@ -40,3 +40,17 @@ CREATE INDEX IF NOT EXISTS login_welcomes_emailed ON login_welcomes(emailed_at);
 -- Self-service password reset: only the SHA-256 hash of the emailed token is stored. Single use, 60-minute expiry.
 CREATE TABLE IF NOT EXISTS password_resets (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, token_hash TEXT UNIQUE NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id);
+
+-- Letters and short messages posted to a student's /telebe page. A pending Outbox notice
+-- is queued when a new row is added (src/letters.js); existing rows are never backfilled.
+CREATE TABLE IF NOT EXISTS student_letters (
+  id INTEGER PRIMARY KEY,
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL DEFAULT 'letter' CHECK(kind IN ('letter','message')),
+  title TEXT,
+  body_az TEXT NOT NULL,
+  posted_by TEXT,
+  posted_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  source_ref TEXT
+);
+CREATE INDEX IF NOT EXISTS student_letters_student ON student_letters(student_id);

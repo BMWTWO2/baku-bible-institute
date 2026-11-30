@@ -1,5 +1,9 @@
 <%- include('../partials/head', { lang: 'az' }) %>
 <div class="pagehead rise"><div><p class="eyebrow">Tələbə kabineti</p><h1>Xoş gəlmisiniz, <%= s.name.split(' ')[0] %>!</h1></div></div>
+<% if (typeof letters!=='undefined' && letters.length) { %><section id="mektublar" class="list rise d1"><h2>Məktublarınız</h2>
+<% letters.forEach(L=>{ %><article class="card" id="mektub-<%= L.id %>"><p class="eyebrow"><%= L.kind==='message' ? 'Mesaj' : 'Məktub' %><% if (L.posted_at) { %> · <%= L.posted_at %><% } %></p>
+<% if (L.title) { %><h3><%= L.title %></h3><% } %>
+<div class="feedback" lang="az"><%= L.body_az %></div></article><% }) %></section><% } %>
 <% const c=k=>(att.find(a=>a.status===k)||{n:0}).n; %>
 <div class="kpis rise d1"><div class="kpi"><b><%= c('present') %></b><span>İştirak</span></div><div class="kpi"><b><%= c('late') %></b><span>Gecikmə</span></div><div class="kpi warn"><b><%= c('absent') %></b><span>Üzrsüz qayıb</span></div><div class="kpi"><b><%= c('excused') %></b><span>Üzrlü qayıb</span></div></div>
 <% if (c('absent')>2) { %><p class="note">Diqqət: 2-dən çox üzrsüz qayıbınız var. Zəhmət olmasa müəlliminizlə əlaqə saxlayın.</p><% } %>
@@ -26,7 +30,7 @@
 <label class="span">Mətn<textarea name="body" lang="az" rows="7" required placeholder="Cavabınızı buraya yazın…"></textarea></label>
 <div class="span"><button class="btn gold">Göndər</button></div></form></section>
 <% const SL={submitted:['Göndərildi — müəllim yoxlayır','blue'],drafted:['Göndərildi — müəllim yoxlayır','blue'],approved_by_bruce:['Müəllim yoxladı — rəy hazırlanır','violet'],returned:['Müəllimin rəyi hazırdır','green']}; %>
-<div class="list rise d3"><% if (!mine.length) { %><p class="muted">Hələ tapşırıq göndərməmisiniz.</p><% } %><% mine.forEach(m=>{ %><article class="card"><p class="eyebrow"><%= m.course_code %> · <%= late.fmtBaku(m.submitted_at) %> (Bakı vaxtı)</p><h3><%= m.title %></h3>
+<div class="list rise d3"><% if (!mine.length) { %><p class="muted">Hələ tapşırıq göndərməmisiniz.</p><% } %><% mine.forEach(m=>{ %><article class="card" id="hw-<%= m.id %>"><p class="eyebrow"><%= m.course_code %> · <%= late.fmtBaku(m.submitted_at) %> (Bakı vaxtı)</p><h3><%= m.title %></h3>
 <span class="pill <%= SL[m.status][1] %>"><%= SL[m.status][0] %></span>
 <details><summary class="small">Göndərdiyiniz mətn</summary><p class="small" style="white-space:pre-wrap"><%= m.body %></p></details>
 <% if (m.due_at) { %><p class="small muted">Göndərilib: <%= late.fmtBaku(m.submitted_at) %> · <%= late.lateText(m.minutes_late,'az') %><% if (m.minutes_late && m.deduction_pct && !m.late_waived) { %> (−<%= m.deduction_pct %>%)<% } %></p><% } %>

@@ -50,9 +50,9 @@ student sees; per-class weighted averages and final course grades (`/admin/grade
 Students see averages, comments and final grades in their kabinet.
 
 ## Email outbox
-`/admin/outbox`: every email (new-assignment notices and returned-homework notices, in Azeri) is queued as **pending** and
-is sent only when Bruce clicks Send / Send all, and only if `EMAIL_SENDING_ENABLED=true`. Provider: SendGrid HTTPS API
-(`SENDGRID_API_KEY`, `EMAIL_FROM`, `EMAIL_FROM_NAME`, `EMAIL_REPLY_TO`). "Check mail credential" validates the key without sending.
+`/admin/outbox`: every email (new-assignment notices, returned-homework notices, and short letter-posted notices, in Azeri) is queued as **pending** and
+is sent only when Bruce clicks Send / Send all, and only if `EMAIL_SENDING_ENABLED=true`. When a letter, message, or returned-homework letter is posted to a student's `/telebe` page, a short first-person notice (kind `letter_posted` or `homework_returned`) is queued for that student — never two notices for the same item. Existing letters are not backfilled. `LETTER_POSTED_AUTO_SEND` stays off unless Bruce later explicitly approves turning it on. Provider: SMTP or SendGrid HTTPS API
+(`SMTP_*` or `SENDGRID_API_KEY`, `EMAIL_FROM`, `EMAIL_FROM_NAME`, `EMAIL_REPLY_TO`). "Check mail credential" validates the credential without sending.
 
 ## Persistence
 SQLite lives in `data/`; on Render's free tier the disk is wiped on every restart. Set `DATABASE_URL` (Postgres) to turn on durable snapshots of the whole database — see `docs/PERSISTENCE.md`.

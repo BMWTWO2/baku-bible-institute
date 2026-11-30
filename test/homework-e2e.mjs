@@ -49,7 +49,11 @@ assert.match(await admin.text(`/admin/homework/anytime/${item.id}`), /−10% of 
 assert.equal((await api(`/${item.id}/return`, { return_az: 'TEST: Təşəkkür edirik! Romalılara 5:1–2 ayələrini göstərin.' })).status, 200);
 assert.equal((await api(`/${item.id}/return`, { return_az: 'again' })).status, 409);
 sh = await st.text('/telebe'); assert.match(sh, /Romalılara 5:1–2 ayələrini/); assert.match(sh, /Bal: 40 \/ 50/); assert.match(sh, /TEST — Romalılara 5 esse: <b>40<\/b>/); step('Azeri feedback + score visible to student, gradebook updated');
-assert.match(await admin.text('/admin/outbox'), /Tapşırığınıza rəy hazırdır: TEST — Romalılara 5 esse/); step('return notice queued as pending (not sent)');
+const returnedBox = await admin.text('/admin/outbox');
+assert.match(returnedBox, /Tapşırığınıza rəy hazırdır: TEST — Romalılara 5 esse/);
+assert.match(returnedBox, /Tapşırığınıza rəy yazdım/);
+assert.match(returnedBox, /\/telebe#hw-/);
+step('return notice queued as pending (not sent)');
 // 5. Grades: exam item with weight 2, comment, weighted average, final course grade.
 r = await admin.post('/admin/gradebook', { section_id: secId, title: 'TEST — Exam', max_points: '100', weight: '2', kind: 'final', due_date: '' }, '/admin/gradebook'); const gid = r.headers.get('location').split('/').pop();
 const gi = await admin.text('/admin/gradebook/' + gid); const sid = gi.match(/name="p_(\d+)"/g).map(x => x.match(/\d+/)[0]);
