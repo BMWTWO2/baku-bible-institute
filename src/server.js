@@ -252,12 +252,12 @@ api.post('/outbox/send', async (req, res) => {
   if (!ids.length) return res.status(400).json({ error: 'ids (the Outbox row ids to send) are required' });
   if (ids.length > 22) return res.status(400).json({ error: 'at most 22 ids (the approved notices)' });
   const allowed = new Set(['nov24-thg-notes', 'nov24-ecc-notes', 'dec1-participation']);
-  const hwAllowed = new Set([41, 42]); // hw:3 and hw:4 only
+  const hwApproved = new Map([[41, 'hw:3'], [42, 'hw:4'], [61, 'hw:1'], [73, 'hw:2'], [74, 'hw:5'], [72, 'hw:6']]);
   const verseAllowed = new Set(['dec7-ecc-verse', 'dec7-thg-verse']);
   const verseAllowedIds = new Set(Array.from({ length: 22 }, (_, i) => 75 + i)); // 75–96 only
   const tagOf = ref => { const m = String(ref || '').match(/^notice:([^:]+):/); return m ? m[1] : ''; };
   const first = n => String(n || '').split(' ')[0];
-  const isApprovedHw = m => !!m && m.kind === 'homework_returned' && hwAllowed.has(m.id) && (m.ref === 'hw:3' || m.ref === 'hw:4');
+  const isApprovedHw = m => !!m && m.kind === 'homework_returned' && hwApproved.get(m.id) === m.ref;
   const isApprovedVerse = m => !!m && m.kind === 'notice' && verseAllowed.has(tagOf(m.ref)) && verseAllowedIds.has(m.id);
   const blocked = (n, tag, m) => {
     const f = outbox.normName(first(n)), full = outbox.normName(n);
@@ -270,6 +270,11 @@ api.post('/outbox/send', async (req, res) => {
     const tag = tagOf(ref);
     if (tag === 'nov24-thg-notes' || tag === 'dec7-thg-verse') return 'THG 101';
     if (tag === 'nov24-ecc-notes' || tag === 'dec7-ecc-verse') return 'ECC 101';
+    const hw = String(ref || '').match(/^hw:(\d+)$/);
+    if (hw) {
+      const row = db.prepare(`SELECT c.code FROM hw_submissions h JOIN assignments a ON a.id=h.assignment_id JOIN sections sec ON sec.id=a.section_id JOIN courses c ON c.id=sec.course_id WHERE h.id=?`).get(Number(hw[1]));
+      return row ? row.code : null;
+    }
     return null;
   };
   const would = [], skipped = [], refused = [];
