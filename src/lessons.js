@@ -201,5 +201,18 @@ function looksLikeAnswers(studentId, text) {
 const publishedLessonNotes = () => db.prepare(`SELECT l.*, c.code FROM lessons l JOIN sections sec ON sec.id=l.section_id JOIN courses c ON c.id=sec.course_id JOIN assignments a ON a.lesson_id=l.id
   WHERE a.published=1 AND l.show_in_notes=1 AND COALESCE(l.summary_az, l.summary_en) IS NOT NULL GROUP BY l.id ORDER BY l.session_date DESC`).all();
 
+// Update only the assignment due date. Never publishes, never changes late policy,
+// questions, or text, and never queues or sends mail.
+function setDue(id, { due_at, due_date }) {
+  const l = lesson(id); if (!l) return { ok: false, code: 404, error: 'not found' };
+  const a = l.assignment_id && assignment(l.assignment_id);
+  if (!a) return { ok: false, code: 409, error: 'no assignment yet', status: l.status };
+  if (!due_at || !due_date) return { ok: false, code: 400, error: 'due_at and due_date are required' };
+  db.prepare('UPDATE assignments SET due_at=?, due_date=? WHERE id=?').run(due_at, due_date, a.id);
+  if (a.grade_item_id) db.prepare('UPDATE grade_items SET due_date=? WHERE id=?').run(due_date, a.grade_item_id);
+  const ua = assignment(a.id);
+  return { ok: true, lesson_id: l.id, assignment_id: ua.id, status: l.status, published: !!ua.published, due_at: ua.due_at, due_date: ua.due_date, max_points: ua.max_points, late_policy: ua.late_policy, sent: false };
+}
+
 module.exports = { N_Q, CHOOSE, MAX_POINTS, INSTRUCTIONS_AZ, ALIGN, lesson, lessons, sectionByCode, createLesson, setSummary, questions, assignment, isQA, setQuestions, splitAnswers, answers, saveSplit, onFiled,
-  findOpenInbound, appendInbound, submitForm, looksLikeAnswers, review, overview, needsReview, needsReport, markReported, submissionsFor, unpublish, publishedLessonNotes };
+  findOpenInbound, appendInbound, submitForm, looksLikeAnswers, review, overview, needsReview, needsReport, markReported, submissionsFor, unpublish, setDue, publishedLessonNotes };

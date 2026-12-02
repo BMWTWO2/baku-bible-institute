@@ -65,7 +65,7 @@ const lessonApi = l => { const a = l.assignment_id && lessons.assignment(l.assig
   const classNotes = notes.all().filter(n => !n.course || n.course === l.code).map(n => ({ slug: n.slug, title: n.title, course: n.course, body: n.body }));
   return { id: l.id, status: l.status, course_code: l.code, course: l.course, title: l.title, title_az: l.title_az, session_date: l.session_date, source: l.source, source_ref: l.source_ref, source_text: l.source_text,
     summary_en: l.summary_en, summary_az: l.summary_az, outline: l.outline, class_note: note ? { slug: note.slug, title: note.title, body: note.body } : null, class_notes: classNotes,
-    assignment: a ? { id: a.id, published: !!a.published, max_points: a.max_points, choose_n: a.choose_n, questions: lessons.questions(a.id) } : null }; };
+    assignment: a ? { id: a.id, published: !!a.published, max_points: a.max_points, choose_n: a.choose_n, due_at: a.due_at || null, due_date: a.due_date || null, late_policy: a.late_policy || null, questions: lessons.questions(a.id) } : null }; };
 api.get('/lessons', (req, res) => res.json({ items: lessons.lessons(req.query.status || null).map(lessonApi) }));
 api.get('/lessons/needs-summary', (req, res) => res.json({ items: lessons.lessons('needs_summary').map(lessonApi) }));
 api.get('/lessons/needs-questions', (req, res) => res.json({ items: lessons.lessons('needs_questions').map(lessonApi) }));
@@ -124,6 +124,21 @@ api.post('/lessons/:id/unpublish', (req, res) => {
   const r = lessons.unpublish(l.id, { due_at: due, due_date: dueDate });
   if (!r.ok) return res.status(r.code).json({ error: r.error, status: r.status || null, submissions: r.submissions || 0 });
   db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'lesson.unpublish', JSON.stringify({ id: l.id, assignment: r.assignment_id, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
+  res.json({ ok: true, ...r, due_baku: r.due_at ? late.fmtBaku(r.due_at) : null });
+});
+// Update only the due date (Baku). Never publishes, never changes late policy or assignment
+// text, and never queues or sends mail. Works on drafts and published lessons.
+// dry_run:true returns would_write and changes nothing.
+api.post('/lessons/:id/due', (req, res) => {
+  const b = req.body || {}; const l = lessons.lesson(req.params.id); if (!l) return res.status(404).json({ error: 'not found' });
+  const due = late.bakuToUtcIso(b.due_date, b.due_time);
+  if (!due) return res.status(400).json({ error: 'due_date (YYYY-MM-DD) and due_time (HH:MM, Baku time) are required' });
+  const dueDate = late.bakuParts(due).date;
+  const a = l.assignment_id && lessons.assignment(l.assignment_id);
+  if (b.dry_run) return res.json({ ok: true, dry_run: true, lesson_id: l.id, course_code: l.code, would_write: { due_at: due, due_date: dueDate, due_baku: late.fmtBaku(due), published: !!(a && a.published), late_policy_unchanged: true, sent: false } });
+  const r = lessons.setDue(l.id, { due_at: due, due_date: dueDate });
+  if (!r.ok) return res.status(r.code).json({ error: r.error, status: r.status || null });
+  db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'lesson.due', JSON.stringify({ id: l.id, assignment: r.assignment_id, due_at: r.due_at, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
   res.json({ ok: true, ...r, due_baku: r.due_at ? late.fmtBaku(r.due_at) : null });
 });
 // Queue (never send) personalized notices to the active students of the given classes. Recipients are resolved on the server from the roster,
