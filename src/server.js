@@ -250,26 +250,34 @@ api.post('/outbox/send', async (req, res) => {
   if (b.confirmed_by_bruce !== true) return res.status(400).json({ error: 'confirmed_by_bruce must be true (Bruce must have approved sending these notices)' });
   const ids = [...new Set([].concat(b.ids || []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
   if (!ids.length) return res.status(400).json({ error: 'ids (the Outbox row ids to send) are required' });
-  if (ids.length > 18) return res.status(400).json({ error: 'at most 18 ids (the approved notices)' });
+  if (ids.length > 22) return res.status(400).json({ error: 'at most 22 ids (the approved notices)' });
   const allowed = new Set(['nov24-thg-notes', 'nov24-ecc-notes', 'dec1-participation']);
   const hwAllowed = new Set([41, 42]); // hw:3 and hw:4 only
+  const verseAllowed = new Set(['dec7-ecc-verse', 'dec7-thg-verse']);
+  const verseAllowedIds = new Set(Array.from({ length: 22 }, (_, i) => 75 + i)); // 75–96 only
   const tagOf = ref => { const m = String(ref || '').match(/^notice:([^:]+):/); return m ? m[1] : ''; };
   const first = n => String(n || '').split(' ')[0];
   const isApprovedHw = m => !!m && m.kind === 'homework_returned' && hwAllowed.has(m.id) && (m.ref === 'hw:3' || m.ref === 'hw:4');
+  const isApprovedVerse = m => !!m && m.kind === 'notice' && verseAllowed.has(tagOf(m.ref)) && verseAllowedIds.has(m.id);
   const blocked = (n, tag, m) => {
     const f = outbox.normName(first(n)), full = outbox.normName(n);
-    if (isApprovedHw(m)) return false;
+    if (isApprovedHw(m) || isApprovedVerse(m)) return false;
     if (f === outbox.normName('Gabrylla')) return true;
     if (tag === 'dec1-participation') return false;
     return f === outbox.normName('Elshan') || full.includes(outbox.normName('Elshan'));
   };
-  const course = ref => tagOf(ref) === 'nov24-thg-notes' ? 'THG 101' : tagOf(ref) === 'nov24-ecc-notes' ? 'ECC 101' : null;
+  const course = ref => {
+    const tag = tagOf(ref);
+    if (tag === 'nov24-thg-notes' || tag === 'dec7-thg-verse') return 'THG 101';
+    if (tag === 'nov24-ecc-notes' || tag === 'dec7-ecc-verse') return 'ECC 101';
+    return null;
+  };
   const would = [], skipped = [], refused = [];
   for (const id of ids) {
     const m = db.prepare('SELECT id, to_name, subject, status, kind, ref FROM email_outbox WHERE id=?').get(id);
     if (!m) { refused.push({ id, error: 'not found' }); continue; }
     const item = { id, first_name: first(m.to_name), course: course(m.ref), status: m.status };
-    if (!(isApprovedHw(m) || (m.kind === 'notice' && allowed.has(tagOf(m.ref))))) { refused.push({ ...item, error: 'not an approved notice' }); continue; }
+    if (!(isApprovedHw(m) || isApprovedVerse(m) || (m.kind === 'notice' && allowed.has(tagOf(m.ref))))) { refused.push({ ...item, error: 'not an approved notice' }); continue; }
     if (blocked(m.to_name, tagOf(m.ref), m)) { refused.push({ ...item, error: 'this student is excluded' }); continue; }
     if (m.status === 'sent') { skipped.push({ ...item, reason: 'already sent' }); continue; }
     if (!['pending', 'failed'].includes(m.status)) { refused.push({ ...item, error: 'not sendable (status ' + m.status + ')' }); continue; }
