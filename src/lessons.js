@@ -44,21 +44,31 @@ function setSummary(id, { summary_en, summary_az, outline, title, title_az, by }
 const questions = aid => db.prepare('SELECT n, text_en, text_az FROM assignment_questions WHERE assignment_id=? ORDER BY n').all(aid);
 const assignment = aid => db.prepare(`SELECT a.*, c.code, c.title course FROM assignments a JOIN sections sec ON sec.id=a.section_id JOIN courses c ON c.id=sec.course_id WHERE a.id=?`).get(aid);
 const isQA = a => !!a && a.kind === 'qa5';
-// Write the five questions; creates (or updates) the lesson's DRAFT assignment. Refused once students can see it.
-function setQuestions(id, qs, { by, instructions_az } = {}) {
+// Write the assignment questions (1–5, each with en and az). Creates or updates the
+// lesson's DRAFT assignment. A single prompt may be used (choose_n:1). Never queues mail.
+// Published assignments may have question text and instructions updated in place.
+function setQuestions(id, qs, { by, instructions_az, choose_n, max_points } = {}) {
   const l = lesson(id); if (!l) return { error: 'not found', code: 404 };
-  if (!Array.isArray(qs) || qs.length !== N_Q || qs.some(q => !String(q?.en || '').trim() || !String(q?.az || '').trim())) return { error: `exactly ${N_Q} questions, each with en and az`, code: 400 };
+  if (!Array.isArray(qs) || qs.length < 1 || qs.length > N_Q || qs.some(q => !String(q?.en || '').trim() || !String(q?.az || '').trim())) return { error: `1–${N_Q} questions, each with en and az`, code: 400 };
+  const choose = choose_n != null ? Number(choose_n) : (qs.length === 1 ? 1 : CHOOSE);
+  if (!Number.isInteger(choose) || choose < 1 || choose > qs.length) return { error: 'choose_n must be an integer from 1 to the number of questions', code: 400 };
+  const max = max_points != null ? Number(max_points) : MAX_POINTS;
+  if (!(max > 0)) return { error: 'max_points must be greater than 0', code: 400 };
   let a = l.assignment_id && assignment(l.assignment_id);
-  // Published assignments may have their question text (and instructions) updated in place.
-  // Status and published flag stay as they are. Never queues mail.
   return db.transaction(() => {
     if (!a) { const aid = db.prepare(`INSERT INTO assignments (section_id, title_az, instructions_az, max_points, kind, choose_n, published, lesson_id) VALUES (?,?,?,?, 'qa5', ?, 0, ?)`)
-      .run(l.section_id, l.title_az || l.title, instructions_az || INSTRUCTIONS_AZ, MAX_POINTS, CHOOSE, l.id).lastInsertRowid; a = assignment(aid); }
-    else if (instructions_az) db.prepare('UPDATE assignments SET instructions_az=? WHERE id=?').run(instructions_az, a.id);
+      .run(l.section_id, l.title_az || l.title, instructions_az || INSTRUCTIONS_AZ, max, choose, l.id).lastInsertRowid; a = assignment(aid); }
+    else {
+      const sets = [], args = [];
+      if (instructions_az !== undefined) { sets.push('instructions_az=?'); args.push(instructions_az ? String(instructions_az) : null); }
+      sets.push('choose_n=?', 'max_points=?'); args.push(choose, max, a.id);
+      db.prepare(`UPDATE assignments SET ${sets.join(', ')} WHERE id=?`).run(...args);
+    }
     const up = db.prepare('INSERT INTO assignment_questions (assignment_id, n, text_en, text_az) VALUES (?,?,?,?) ON CONFLICT(assignment_id, n) DO UPDATE SET text_en=excluded.text_en, text_az=excluded.text_az');
-    qs.forEach((q, i) => up.run(a.id, i + 1, String(q.en).trim().slice(0, 3000), String(q.az).trim().slice(0, 3000)));
+    qs.forEach((q, i) => up.run(a.id, i + 1, String(q.en).trim().slice(0, 12000), String(q.az).trim().slice(0, 12000)));
+    db.prepare('DELETE FROM assignment_questions WHERE assignment_id=? AND n>?').run(a.id, qs.length);
     db.prepare(`UPDATE lessons SET questions_by=?, updated_at=?, status=CASE WHEN status='published' THEN status ELSE 'draft_ready' END WHERE id=?`).run(by || 'assistant', now(), l.id);
-    return { ok: true, assignment_id: a.id, published: !!a.published };
+    return { ok: true, assignment_id: a.id, published: !!assignment(a.id).published, choose_n: choose, max_points: max, n_questions: qs.length };
   })();
 }
 

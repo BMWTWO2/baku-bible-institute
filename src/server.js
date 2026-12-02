@@ -79,18 +79,19 @@ api.post('/lessons', (req, res) => { const b = req.body || {}; const sec = lesso
 api.post('/lessons/:id/summary', (req, res) => { const b = req.body || {}; if (!String(b.summary_en || '').trim() || !String(b.outline || '').trim()) return res.status(400).json({ error: 'summary_en and outline are required (summary_az recommended)' });
   if (!lessons.setSummary(req.params.id, { summary_en: String(b.summary_en).trim(), summary_az: String(b.summary_az || '').trim(), outline: String(b.outline).trim(), title: b.title, title_az: b.title_az, by: String(b.by || 'assistant').slice(0, 60) })) return res.status(404).json({ error: 'not found' });
   res.json({ ok: true, id: Number(req.params.id), status: lessons.lesson(req.params.id).status }); });
-api.post('/lessons/:id/questions', (req, res) => { const b = req.body || {}; const r = lessons.setQuestions(req.params.id, b.questions, { by: String(b.by || 'assistant').slice(0, 60), instructions_az: b.instructions_az });
+api.post('/lessons/:id/questions', (req, res) => { const b = req.body || {}; const r = lessons.setQuestions(req.params.id, b.questions, { by: String(b.by || 'assistant').slice(0, 60), instructions_az: b.instructions_az, choose_n: b.choose_n, max_points: b.max_points });
   if (r.error) return res.status(r.code).json({ error: r.error });
   // Test hook: only the isolated TEST 000 class may be published by the API. Real classes are published by Bruce on the lesson page.
   if (b.publish_test) { const l = lessons.lesson(req.params.id); if (l.code !== 'TEST 000') return res.status(403).json({ error: 'publish_test is only allowed for the TEST 000 class' }); publishAssignment(r.assignment_id, { due: new Date(Date.now() + 7 * 864e5).toISOString(), max: lessons.MAX_POINTS }); }
-  res.json({ ok: true, lesson_id: Number(req.params.id), assignment_id: r.assignment_id, published: !!lessons.assignment(r.assignment_id).published }); });
+  res.json({ ok: true, lesson_id: Number(req.params.id), assignment_id: r.assignment_id, published: !!lessons.assignment(r.assignment_id).published, choose_n: r.choose_n, max_points: r.max_points, n_questions: r.n_questions }); });
 // Publish a real-class lesson (same rules as the admin Publish button) for the scheduled assistant, ONLY on Bruce's explicit word:
-// the body must carry confirmed_by_bruce:true. Needs the summary and all five questions. Queues NO email unless queue_assignment_notices:true.
+// the body must carry confirmed_by_bruce:true. Needs the summary and the assignment questions. Queues NO email unless queue_assignment_notices:true.
 // dry_run:true validates and returns would_write without changing anything.
 api.post('/lessons/:id/publish', (req, res) => { const b = req.body || {}; const l = lessons.lesson(req.params.id); if (!l) return res.status(404).json({ error: 'not found' });
   if (b.confirmed_by_bruce !== true) return res.status(400).json({ error: 'confirmed_by_bruce must be true (Bruce must have approved publishing this lesson)' });
   const a = l.assignment_id && lessons.assignment(l.assignment_id);
-  if (!a || lessons.questions(a.id).length !== lessons.N_Q) return res.status(409).json({ error: 'add all five questions first' });
+  const nq = a ? lessons.questions(a.id).length : 0;
+  if (!a || !nq || nq < (a.choose_n || 1)) return res.status(409).json({ error: 'add the assignment questions first' });
   if (a.published) return res.status(409).json({ error: 'already published', status: l.status });
   if (!String(l.summary_az || l.summary_en || '').trim()) return res.status(409).json({ error: 'the lesson has no summary yet' });
   const due = late.bakuToUtcIso(b.due_date, b.due_time); const max = Number(b.max_points || lessons.MAX_POINTS);
@@ -167,13 +168,13 @@ api.post('/outbox/notices', (req, res) => { const b = req.body || {};
 // List queued notices (first name, subject, status, body, id only — never addresses).
 // Filter with ?ref=nov24-thg-notes, nov24-ecc-notes, and/or dec1-participation.
 api.get('/outbox/notices', (req, res) => {
-  const allowed = new Set(['nov24-thg-notes', 'nov24-ecc-notes', 'dec1-participation']);
+  const allowed = new Set(['nov24-thg-notes', 'nov24-ecc-notes', 'dec1-participation', 'dec7-ecc-verse', 'dec7-thg-verse']);
   const tags = [].concat(String(req.query.ref || req.query.refs || '').split(',')).map(x => x.trim()).filter(Boolean);
-  if (!tags.length || tags.some(t => !allowed.has(t))) return res.status(400).json({ error: 'ref must be nov24-thg-notes, nov24-ecc-notes, and/or dec1-participation' });
+  if (!tags.length || tags.some(t => !allowed.has(t))) return res.status(400).json({ error: 'ref must be nov24-thg-notes, nov24-ecc-notes, dec1-participation, dec7-ecc-verse, and/or dec7-thg-verse' });
   const like = tags.map(() => "ref LIKE ?"); const params = tags.map(t => 'notice:' + t + ':%');
   const rows = db.prepare(`SELECT id, to_name, subject, body_text, status, kind, ref, sent_at FROM email_outbox WHERE kind='notice' AND (${like.join(' OR ')}) ORDER BY ref, id`).all(...params);
   const first = n => String(n || '').split(' ')[0];
-  const course = ref => /:nov24-thg-notes:/.test(ref) ? 'THG 101' : /:nov24-ecc-notes:/.test(ref) ? 'ECC 101' : /:dec1-participation:/.test(ref) ? null : null;
+  const course = ref => /:nov24-thg-notes:/.test(ref) || /:dec7-thg-verse:/.test(ref) ? 'THG 101' : /:nov24-ecc-notes:/.test(ref) || /:dec7-ecc-verse:/.test(ref) ? 'ECC 101' : /:dec1-participation:/.test(ref) ? null : null;
   res.json({ items: rows.map(r => ({ id: r.id, first_name: first(r.to_name), subject: r.subject, status: r.status, course: course(r.ref), sent_at: r.sent_at || null, body_text: r.body_text || null })) });
 });
 // Update unsent dec1-participation Outbox drafts in place. Never sends. Puts the notice in
@@ -808,11 +809,11 @@ app.post('/admin/lessons/:id', T, (req, res) => { const l = lessonOr404(req, res
   db.prepare('UPDATE lessons SET title=?, title_az=?, session_date=?, summary_en=?, summary_az=?, outline=?, show_in_notes=?, note_slug=?, updated_at=CURRENT_TIMESTAMP WHERE id=?')
     .run(t(b.title) || l.title, t(b.title_az) || null, /^\d{4}-\d{2}-\d{2}$/.test(b.session_date) ? b.session_date : l.session_date, t(b.summary_en) || null, t(b.summary_az) || null, t(b.outline) || null, b.show_in_notes ? 1 : 0, notes.get(b.note_slug) ? b.note_slug : null, l.id);
   if (l.status === 'needs_summary' && t(b.summary_en) && t(b.outline)) db.prepare(`UPDATE lessons SET status='needs_questions', summary_by=? WHERE id=?`).run(req.session.user.name, l.id);
-  const qs = Array.from({ length: lessons.N_Q }, (_, i) => ({ en: t(b['q' + (i + 1) + '_en']), az: t(b['q' + (i + 1) + '_az']) }));
+  const qs = Array.from({ length: lessons.N_Q }, (_, i) => ({ en: t(b['q' + (i + 1) + '_en']), az: t(b['q' + (i + 1) + '_az']) })).filter(q => q.en && q.az);
   let msg = 'Saved.';
   if (qs.some(q => q.en || q.az)) { const a = l.assignment_id && lessons.assignment(l.assignment_id);
     if (a && a.published) { const up = db.prepare('UPDATE assignment_questions SET text_en=?, text_az=? WHERE assignment_id=? AND n=?'); qs.forEach((q, i) => q.en && q.az && up.run(q.en, q.az, a.id, i + 1)); msg = 'Saved. Students now see the updated question text.'; }
-    else { const r = lessons.setQuestions(l.id, qs, { by: req.session.user.name }); if (r.error) msg = 'Summary saved; questions not saved: fill in all five questions in English and Azeri.'; } }
+    else { const r = lessons.setQuestions(l.id, qs, { by: req.session.user.name, choose_n: qs.length === 1 ? 1 : (a && a.choose_n) || lessons.CHOOSE }); if (r.error) msg = 'Summary saved; questions not saved: fill in each question in English and Azeri.'; } }
   if (l.assignment_id && t(b.title_az)) db.prepare('UPDATE assignments SET title_az=? WHERE id=? AND published=0').run(t(b.title_az), l.assignment_id);
   audit(req, 'lesson.update', { id: l.id }); flash(req, msg); res.redirect('/admin/lessons/' + l.id); });
 app.post('/admin/lessons/:id/requeue', T, (req, res) => { const l = lessonOr404(req, res); if (!l) return; const to = req.body.to === 'needs_summary' ? 'needs_summary' : 'needs_questions';
@@ -820,7 +821,7 @@ app.post('/admin/lessons/:id/requeue', T, (req, res) => { const l = lessonOr404(
   db.prepare('UPDATE lessons SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?').run(to, l.id); audit(req, 'lesson.requeue', { id: l.id, to });
   flash(req, to === 'needs_summary' ? 'Sent back to the assistant to rewrite the summary and outline.' : 'Sent back to the assistant to rewrite the five questions.'); res.redirect('/admin/lessons/' + l.id); });
 app.post('/admin/lessons/:id/publish', T, (req, res) => { const l = lessonOr404(req, res); if (!l) return; const a = l.assignment_id && lessons.assignment(l.assignment_id);
-  if (!a || lessons.questions(a.id).length !== lessons.N_Q) { flash(req, 'Add all five questions first.'); return res.redirect('/admin/lessons/' + l.id); }
+  if (!a || !lessons.questions(a.id).length) { flash(req, 'Add the assignment questions first.'); return res.redirect('/admin/lessons/' + l.id); }
   const due = late.bakuToUtcIso(req.body.due_date, req.body.due_time); const max = Number(req.body.max_points || lessons.MAX_POINTS);
   if (!due || !(max > 0)) { flash(req, 'Pick a due date and time (Baku) and max points.'); return res.redirect('/admin/lessons/' + l.id); }
   let pol; try { pol = late.normalizePolicy(String(req.body.late_policy || '').trim() || late.DEFAULT_POLICY); } catch (e) { flash(req, e.message); return res.redirect('/admin/lessons/' + l.id); }
@@ -1003,7 +1004,7 @@ app.get('/telebe/tapsiriq/:id', S, (req, res) => { const { s, a } = qaFor(req); 
   res.render('student/qa', { title: a.title_az, lang: 'az', a, l, qs: lessons.questions(a.id), mine, prev, late, summaryHtml: l ? notes.render(l.summary_az || l.summary_en || '') : '', CHOOSE: a.choose_n || lessons.CHOOSE, hwEach: grades.hwEach(a.section_id), fmt: grades.fmt }); });
 app.post('/telebe/tapsiriq/:id/cavablar', S, (req, res) => { const { s, a } = qaFor(req); if (!a) { flash(req, 'Tapşırıq tapılmadı.'); return res.redirect('/telebe#tapsiriqlarim'); }
   const choose = a.choose_n || lessons.CHOOSE; const filled = lessons.questions(a.id).map(q => ({ question: q.n, text: String(req.body['a' + q.n] || '').trim() })).filter(x => x.text);
-  if (filled.length !== choose) { flash(req, `Zəhmət olmasa, beş sualdan düz ${choose} sual seçib cavab yazın (indi ${filled.length} cavab var).`); return res.redirect('/telebe/tapsiriq/' + a.id); }
+  if (filled.length !== choose) { flash(req, choose === 1 ? 'Zəhmət olmasa, cavabınızı yazın.' : `Zəhmət olmasa, suallardan düz ${choose} sual seçib cavab yazın (indi ${filled.length} cavab var).`); return res.redirect('/telebe/tapsiriq/' + a.id); }
   if (filled.some(x => x.text.length > 8000)) { flash(req, 'Cavablardan biri çox uzundur (hər cavab ən çox 8 000 simvol).'); return res.redirect('/telebe/tapsiriq/' + a.id); }
   const r = lessons.submitForm({ student: s, email: req.session.user.email, a, filled }); const h = hw.get(r.id);
   flash(req, (r.replaced ? 'Cavablarınız yeniləndi. ' : 'Təşəkkür edirik! Cavablarınız göndərildi. ') + (h.minutes_late ? `Son tarixdən sonra göndərildi, buna görə balınızdan ${h.deduction_pct}% çıxılacaq. ` : '') + 'Müəllim yoxlayandan sonra rəyi kabinetinizdə görəcəksiniz.');
