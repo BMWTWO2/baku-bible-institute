@@ -122,7 +122,8 @@ function composeItems(students, { subject, body, openingsText } = {}) {
       if (map.has(ok)) opening = map.get(ok);
       else unmatched.push(name);
     }
-    items.push({ to: email, name, subject, text: String(body || '').split('{name}').join(name).split('{opening}').join(opening) });
+    const first = String(name || '').trim().split(/\s+/)[0] || name;
+    items.push({ to: email, name, subject, text: String(body || '').split('{name}').join(first).split('{opening}').join(opening) });
   }
   return { items, unmatched, skipped };
 }

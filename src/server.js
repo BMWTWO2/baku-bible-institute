@@ -232,6 +232,19 @@ api.post('/outbox/notices/edit', (req, res) => {
 // homework notices (Bruce lifted her hold for them). Elshan is refused for the Nov 24 notices only
 // (he is one of the approved dec1 recipients).
 // dry_run:true lists what would be sent and sends nothing. Uses the same outbox.send path as the admin Send button.
+// Edit one pending Outbox row in place. Never sends. Refused if the row is already sent or not pending.
+api.post('/outbox/edit', (req, res) => {
+  const b = req.body || {}; const id = Number(b.id);
+  const subject = String(b.subject || '').trim().slice(0, 200);
+  const text = String(b.body_text != null ? b.body_text : b.text || '');
+  if (!id || !subject || !text.trim()) return res.status(400).json({ error: 'id, subject and body_text are required' });
+  const row = db.prepare(`SELECT id, status, sent_at FROM email_outbox WHERE id=?`).get(id);
+  if (!row) return res.status(404).json({ error: 'not found' });
+  if (row.status !== 'pending' || row.sent_at) return res.status(409).json({ error: 'only a pending unsent notice can be edited this way', status: row.status });
+  if (!outbox.edit(id, subject, text)) return res.status(409).json({ error: 'could not edit notice', status: row.status });
+  const u = db.prepare(`SELECT id, subject, body_text, status, sent_at FROM email_outbox WHERE id=?`).get(id);
+  res.json({ ok: true, id: u.id, status: u.status, sent_at: u.sent_at, sent: false, subject: u.subject, body_text: u.body_text });
+});
 api.post('/outbox/send', async (req, res) => {
   const b = req.body || {};
   if (b.confirmed_by_bruce !== true) return res.status(400).json({ error: 'confirmed_by_bruce must be true (Bruce must have approved sending these notices)' });
