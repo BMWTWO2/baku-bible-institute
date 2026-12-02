@@ -101,6 +101,31 @@ api.post('/lessons/:id/publish', (req, res) => { const b = req.body || {}; const
   const n = publishAssignment(a.id, { due, max, policy: pol, notify });
   db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'lesson.publish', JSON.stringify({ id: l.id, assignment: a.id, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
   res.json({ ok: true, lesson_id: l.id, assignment_id: a.id, published: true, status: lessons.lesson(l.id).status, assignment_notices_queued: n }); });
+// Revert a published lesson to draft. Same rules as the admin Unpublish button.
+// confirmed_by_bruce:true is required. Refused if any student has already submitted.
+// Never queues or sends mail. Optional due_date / due_time (Baku) updates the draft due date.
+// dry_run:true returns would_write and changes nothing.
+api.post('/lessons/:id/unpublish', (req, res) => {
+  const b = req.body || {}; const l = lessons.lesson(req.params.id); if (!l) return res.status(404).json({ error: 'not found' });
+  if (b.confirmed_by_bruce !== true) return res.status(400).json({ error: 'confirmed_by_bruce must be true (Bruce must have approved taking this lesson back to draft)' });
+  const a = l.assignment_id && lessons.assignment(l.assignment_id);
+  let due = null, dueDate = null;
+  if (b.due_date || b.due_time) {
+    due = late.bakuToUtcIso(b.due_date, b.due_time);
+    if (!due) return res.status(400).json({ error: 'due_date (YYYY-MM-DD) and due_time (HH:MM, Baku time) are required together' });
+    dueDate = late.bakuParts(due).date;
+  }
+  const nsub = a ? lessons.submissionsFor(a.id).length : 0;
+  const pending = a ? db.prepare(`SELECT COUNT(*) n FROM email_outbox WHERE ref=? AND status='pending'`).get('assignment:' + a.id).n : 0;
+  if (b.dry_run) {
+    const blocked = !a || !a.published || nsub > 0;
+    return res.json({ ok: !blocked, dry_run: true, lesson_id: l.id, course_code: l.code, would_write: blocked ? null : { published: false, status: 'draft_ready', due_baku: due ? late.fmtBaku(due) : (a.due_at ? late.fmtBaku(a.due_at) : null), max_points: a.max_points, pending_assignment_notices_removed: pending, sent: false }, submissions: nsub, published: !!(a && a.published), error: !a || !a.published ? 'not published' : (nsub ? 'students have already submitted answers' : undefined) });
+  }
+  const r = lessons.unpublish(l.id, { due_at: due, due_date: dueDate });
+  if (!r.ok) return res.status(r.code).json({ error: r.error, status: r.status || null, submissions: r.submissions || 0 });
+  db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'lesson.unpublish', JSON.stringify({ id: l.id, assignment: r.assignment_id, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
+  res.json({ ok: true, ...r, due_baku: r.due_at ? late.fmtBaku(r.due_at) : null });
+});
 // Queue (never send) personalized notices to the active students of the given classes. Recipients are resolved on the server from the roster,
 // so no addresses ever travel in the request or the repo. {name} and {opening} are replaced per student ("Name | opening" lines).
 // exclude_names lists students to leave out (full name or first name). Re-running is safe: a student who already has a non-discarded

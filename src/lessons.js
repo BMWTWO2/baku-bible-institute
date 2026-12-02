@@ -166,6 +166,29 @@ const needsReview = () => db.prepare(`SELECT h.id FROM hw_submissions h JOIN ass
 const needsReport = () => db.prepare(`SELECT h.id FROM hw_submissions h JOIN assignments a ON a.id=h.assignment_id WHERE a.kind='qa5' AND h.reviewed_at IS NOT NULL AND h.reported_at IS NULL AND h.status='drafted' ORDER BY h.reviewed_at`).all().map(r => r.id);
 const markReported = id => db.prepare('UPDATE hw_submissions SET reported_at=? WHERE id=? AND reviewed_at IS NOT NULL').run(now(), id).changes === 1;
 const submissionsFor = aid => db.prepare('SELECT id FROM hw_submissions WHERE assignment_id=? ORDER BY student_name, id DESC').all(aid).map(r => r.id);
+// Revert a published lesson to draft. Same rules as the admin Unpublish button:
+// refused if students have already submitted; pending assignment notices are removed
+// (never sent); the assignment is unpublished and unused grade items are dropped.
+// Optional due_at / due_date are stored on the draft for later publish.
+function unpublish(id, { due_at, due_date } = {}) {
+  const l = lesson(id); if (!l) return { ok: false, code: 404, error: 'not found' };
+  const a = l.assignment_id && assignment(l.assignment_id);
+  if (!a || !a.published) return { ok: false, code: 409, error: 'not published', status: l.status, published: !!(a && a.published) };
+  const nsub = submissionsFor(a.id).length;
+  if (nsub) return { ok: false, code: 409, error: 'students have already submitted answers', submissions: nsub, status: l.status };
+  const pending = db.prepare(`SELECT COUNT(*) n FROM email_outbox WHERE ref=? AND status='pending'`).get('assignment:' + a.id).n;
+  return db.transaction(() => {
+    db.prepare(`DELETE FROM email_outbox WHERE ref=? AND status='pending'`).run('assignment:' + a.id);
+    const sets = ['published=0', 'grade_item_id=NULL']; const args = [];
+    if (due_at && due_date) { sets.push('due_at=?', 'due_date=?'); args.push(due_at, due_date); }
+    args.push(a.id);
+    db.prepare(`UPDATE assignments SET ${sets.join(', ')} WHERE id=?`).run(...args);
+    if (a.grade_item_id) db.prepare('DELETE FROM grade_items WHERE id=? AND id NOT IN (SELECT grade_item_id FROM grades)').run(a.grade_item_id);
+    db.prepare(`UPDATE lessons SET status='draft_ready', updated_at=? WHERE id=?`).run(now(), l.id);
+    const u = lesson(l.id); const ua = assignment(a.id);
+    return { ok: true, lesson_id: u.id, assignment_id: ua.id, status: u.status, published: !!ua.published, due_at: ua.due_at, due_date: ua.due_date, max_points: ua.max_points, pending_assignment_notices_removed: pending, sent: false };
+  })();
+}
 
 // Short WhatsApp messages count as homework when the student has an open five-question assignment and the text
 // is numbered ("1) …") or continues answers already started in the last 3 days.
@@ -179,4 +202,4 @@ const publishedLessonNotes = () => db.prepare(`SELECT l.*, c.code FROM lessons l
   WHERE a.published=1 AND l.show_in_notes=1 AND COALESCE(l.summary_az, l.summary_en) IS NOT NULL GROUP BY l.id ORDER BY l.session_date DESC`).all();
 
 module.exports = { N_Q, CHOOSE, MAX_POINTS, INSTRUCTIONS_AZ, ALIGN, lesson, lessons, sectionByCode, createLesson, setSummary, questions, assignment, isQA, setQuestions, splitAnswers, answers, saveSplit, onFiled,
-  findOpenInbound, appendInbound, submitForm, looksLikeAnswers, review, overview, needsReview, needsReport, markReported, submissionsFor, publishedLessonNotes };
+  findOpenInbound, appendInbound, submitForm, looksLikeAnswers, review, overview, needsReview, needsReport, markReported, submissionsFor, unpublish, publishedLessonNotes };
