@@ -276,6 +276,17 @@ api.post('/:id/waive-late', (req, res) => {
   const r = hw.waiveLate(s.id, { note_en: b.note_en, by: b.by }); if (!r.ok) return res.status(r.code).json({ error: r.error, status: r.status || null });
   res.json(r);
 });
+api.post('/:id/revise-returned', (req, res) => {
+  const b = req.body || {}; const s = hw.get(req.params.id); if (!s) return res.status(404).json({ error: 'not found' });
+  if (s.status !== 'returned') return res.status(409).json({ error: 'only a returned submission can be revised this way', status: s.status });
+  const az = String(b.return_az != null ? b.return_az : (s.return_az || '')).trim();
+  const en = b.final_en !== undefined ? String(b.final_en || '').trim() : (s.final_en || '');
+  if (!az) return res.status(400).json({ error: 'return_az is required' });
+  if (b.dry_run) return res.json({ ok: true, dry_run: true, id: s.id, would_write: { status: 'returned', return_az_len: az.length, final_en_len: (en || '').length, scores_unchanged: true, sent: false } });
+  const r = hw.reviseReturned(s.id, { return_az: az, final_en: b.final_en !== undefined ? en : undefined, by: b.by });
+  if (!r.ok) return res.status(r.code).json({ error: r.error, status: r.status || null });
+  res.json(r);
+});
 api.post('/:id/return', (req, res) => { const s = hw.get(req.params.id); if (!s) return res.status(404).json({ error: 'not found' });
   const az = String(req.body?.return_az || '').trim(); if (!az) return res.status(400).json({ error: 'return_az is required' });
   if (s.status !== 'approved_by_bruce') return res.status(409).json({ error: 'refused: Bruce has not approved this correction', status: s.status });

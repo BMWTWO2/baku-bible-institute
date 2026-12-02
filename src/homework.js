@@ -151,4 +151,32 @@ function waiveLate(id, { note_en, by } = {}) {
   return { ok: true, id: u.id, status: u.status, late_waived: 1, minutes_late: u.minutes_late, deduction_pct: u.deduction_pct,
     raw_score: u.raw_score, deduction_points: u.deduction_points, final_score: u.final_score, score_overridden: u.score_overridden || 0, waived_by: String(by || 'assistant').slice(0, 60) };
 }
-module.exports = { scoreFor, effectivePct, STATUSES, detectLang, get, all, byStatus, forStudent, counts, create, setMediaNote, setAssignment, setDraft, saveEdit, approve, unapprove, setReturn, remove, llmEnabled, autoDraft, autoReturn, planApprove, applyApprove, waiveLate };
+
+// Revise a letter already returned to the student. Status and scores stay as they are.
+// Never sends mail. If a pending Outbox notice for this submission still contains the
+// old letter (or first-person-plural wrapper wording), that body is updated in place.
+function reviseReturned(id, { return_az, final_en, by } = {}) {
+  const s = get(id); if (!s) return { ok: false, code: 404, error: 'not found' };
+  if (s.status !== 'returned') return { ok: false, code: 409, error: 'only a returned submission can be revised this way', status: s.status };
+  const az = String(return_az != null ? return_az : (s.return_az || '')).trim();
+  const en = final_en !== undefined ? (String(final_en || '').trim() || null) : s.final_en;
+  if (!az) return { ok: false, code: 400, error: 'return_az is required' };
+  const ok = db.prepare(`UPDATE hw_submissions SET return_az=?, final_en=?, updated_at=? WHERE id=? AND status='returned'`).run(az, en, now(), id).changes === 1;
+  if (!ok) return { ok: false, code: 409, error: 'could not revise returned letter', status: s.status };
+  let outbox_updated = false, outbox_id = null, outbox_status = null;
+  const row = db.prepare(`SELECT id, subject, body_text, status FROM email_outbox WHERE ref=? AND status IN ('pending','failed') ORDER BY id DESC LIMIT 1`).get('hw:' + id);
+  if (row) {
+    outbox_id = row.id; outbox_status = row.status;
+    let text = String(row.body_text || '');
+    const oldAz = String(s.return_az || '').trim();
+    if (oldAz && text.includes(oldAz)) text = text.split(oldAz).join(az);
+    text = text.split('təşəkkür edirik').join('təşəkkür edirəm').split('Təşəkkür edirik').join('Təşəkkür edirəm');
+    if (text !== String(row.body_text || '')) {
+      require('./outbox').edit(row.id, row.subject, text);
+      outbox_updated = true;
+    }
+  }
+  const u = get(id);
+  return { ok: true, id: u.id, status: u.status, raw_score: u.raw_score, deduction_points: u.deduction_points, final_score: u.final_score, max_points: u.max_points, score_overridden: u.score_overridden || 0, revised_by: String(by || 'assistant').slice(0, 60), outbox_updated, outbox_id, outbox_status, sent: false };
+}
+module.exports = { scoreFor, effectivePct, STATUSES, detectLang, get, all, byStatus, forStudent, counts, create, setMediaNote, setAssignment, setDraft, saveEdit, approve, unapprove, setReturn, remove, llmEnabled, autoDraft, autoReturn, planApprove, applyApprove, waiveLate, reviseReturned };
