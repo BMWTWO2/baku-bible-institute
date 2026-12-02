@@ -184,10 +184,12 @@ api.post('/outbox/notices/edit', (req, res) => {
   db.prepare('INSERT INTO audit_log (user_id, action, detail) VALUES (?,?,?)').run(null, 'outbox.notices.edit', JSON.stringify({ ref: tag, n, via: 'api', by: String(b.by || 'assistant').slice(0, 60) }));
   res.json({ ok: true, updated: n, status: 'pending', skipped, refused, preview: would.slice(0, 2).map(it => ({ first_name: it.first_name, text: it.text })) });
 });
-// Send ONLY the given Outbox ids, and only if they are the Nov 24 summary notices or the
-// dec1-participation notices Bruce approved. confirmed_by_bruce:true is required.
-// Already-sent rows are skipped (never sent twice). Gabrylla is always refused. Elshan is
-// refused for the Nov 24 notices only (he is one of the approved dec1 recipients).
+// Send ONLY the given Outbox ids, and only if they are notices Bruce approved for sending:
+// Nov 24 summaries, dec1-participation, or Gabrylla's homework_returned notices hw:3 / hw:4
+// (ids 41 and 42). confirmed_by_bruce:true is required.
+// Already-sent rows are skipped (never sent twice). Gabrylla is refused except for those two
+// homework notices (Bruce lifted her hold for them). Elshan is refused for the Nov 24 notices only
+// (he is one of the approved dec1 recipients).
 // dry_run:true lists what would be sent and sends nothing. Uses the same outbox.send path as the admin Send button.
 api.post('/outbox/send', async (req, res) => {
   const b = req.body || {};
@@ -196,10 +198,13 @@ api.post('/outbox/send', async (req, res) => {
   if (!ids.length) return res.status(400).json({ error: 'ids (the Outbox row ids to send) are required' });
   if (ids.length > 18) return res.status(400).json({ error: 'at most 18 ids (the approved notices)' });
   const allowed = new Set(['nov24-thg-notes', 'nov24-ecc-notes', 'dec1-participation']);
+  const hwAllowed = new Set([41, 42]); // hw:3 and hw:4 only
   const tagOf = ref => { const m = String(ref || '').match(/^notice:([^:]+):/); return m ? m[1] : ''; };
   const first = n => String(n || '').split(' ')[0];
-  const blocked = (n, tag) => {
+  const isApprovedHw = m => !!m && m.kind === 'homework_returned' && hwAllowed.has(m.id) && (m.ref === 'hw:3' || m.ref === 'hw:4');
+  const blocked = (n, tag, m) => {
     const f = outbox.normName(first(n)), full = outbox.normName(n);
+    if (isApprovedHw(m)) return false;
     if (f === outbox.normName('Gabrylla')) return true;
     if (tag === 'dec1-participation') return false;
     return f === outbox.normName('Elshan') || full.includes(outbox.normName('Elshan'));
@@ -210,8 +215,8 @@ api.post('/outbox/send', async (req, res) => {
     const m = db.prepare('SELECT id, to_name, subject, status, kind, ref FROM email_outbox WHERE id=?').get(id);
     if (!m) { refused.push({ id, error: 'not found' }); continue; }
     const item = { id, first_name: first(m.to_name), course: course(m.ref), status: m.status };
-    if (m.kind !== 'notice' || !allowed.has(tagOf(m.ref))) { refused.push({ ...item, error: 'not an approved notice' }); continue; }
-    if (blocked(m.to_name, tagOf(m.ref))) { refused.push({ ...item, error: 'this student is excluded' }); continue; }
+    if (!(isApprovedHw(m) || (m.kind === 'notice' && allowed.has(tagOf(m.ref))))) { refused.push({ ...item, error: 'not an approved notice' }); continue; }
+    if (blocked(m.to_name, tagOf(m.ref), m)) { refused.push({ ...item, error: 'this student is excluded' }); continue; }
     if (m.status === 'sent') { skipped.push({ ...item, reason: 'already sent' }); continue; }
     if (!['pending', 'failed'].includes(m.status)) { refused.push({ ...item, error: 'not sendable (status ' + m.status + ')' }); continue; }
     would.push(item);
