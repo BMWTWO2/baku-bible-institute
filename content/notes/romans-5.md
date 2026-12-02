@@ -7,18 +7,18 @@ source: Pocket recording summary
 ---
 ## Lesson Content Overview
 
-This session established the foundational "Place of Grace," emphasizing that a believer's standing before God is a supernatural work of divine grace rather than a result of human performance or religious achievement.
+When I opened Romans 5, I laid out the foundation of grace. I taught that a believer's standing before God is a supernatural work of divine grace, not a result of human performance or religious achievement.
 
 ### The Theology of Standing
 
-- **The Foundation:** Grace provides two distinct benefits: **Access** and **Standing**. Our position in the body of Christ (1 Corinthians 12:12–13) is independent of personal works.
+- **The Foundation:** Grace provides two distinct benefits: **Access** and **Standing**. A believer's position in the body of Christ (1 Corinthians 12:12–13) is independent of personal works.
 - **Peace with God:** Peace is a work of grace to be received, not earned. It addresses the soul and spirit rather than just the intellect, providing stability during external turbulence.
-- **The "Passport" Illustration:** Jesus Christ serves as the believer's passport to God's presence. Access is granted because God the Father sees the image of His Son within the believer, not the believer's personal history, problems, or "goodness."
+- **The "Passport" Illustration:** I taught that Jesus Christ is the believer's passport to God's presence. Access is granted because God the Father sees the image of His Son within the believer, not the believer's personal history, problems, or "goodness."
 
 ### Nature vs. Deed
 
 - **Sin Nature:** Humans are classified as sinners by nature (who they are) rather than exclusively by deeds (what they do).
-- **Repentance:** Defined as *metanoia* — a change of mind and heart. True repentance is changing how one thinks about God and themselves, prioritizing God's mercy over self-righteousness.
+- **Repentance:** Defined as *metanoia* — a change of mind and heart. True repentance is changing how one thinks about God and oneself, prioritizing God's mercy over self-righteousness.
 
 ### Scriptural Framework
 

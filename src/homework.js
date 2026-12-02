@@ -155,7 +155,7 @@ function waiveLate(id, { note_en, by } = {}) {
 // Revise a letter already returned to the student. Status and scores stay as they are.
 // Never sends mail. If a pending Outbox notice for this submission still contains the
 // old letter (or first-person-plural wrapper wording), that body is updated in place.
-function reviseReturned(id, { return_az, final_en, by } = {}) {
+function reviseReturned(id, { return_az, final_en, notice_az, notice_subject, by } = {}) {
   const s = get(id); if (!s) return { ok: false, code: 404, error: 'not found' };
   if (s.status !== 'returned') return { ok: false, code: 409, error: 'only a returned submission can be revised this way', status: s.status };
   const az = String(return_az != null ? return_az : (s.return_az || '')).trim();
@@ -168,11 +168,19 @@ function reviseReturned(id, { return_az, final_en, by } = {}) {
   if (row) {
     outbox_id = row.id; outbox_status = row.status;
     let text = String(row.body_text || '');
-    const oldAz = String(s.return_az || '').trim();
-    if (oldAz && text.includes(oldAz)) text = text.split(oldAz).join(az);
-    text = text.split('təşəkkür edirik').join('təşəkkür edirəm').split('Təşəkkür edirik').join('Təşəkkür edirəm');
-    if (text !== String(row.body_text || '')) {
-      require('./outbox').edit(row.id, row.subject, text);
+    let subject = row.subject;
+    if (notice_az != null) {
+      const n = String(notice_az || '').trim();
+      if (!n) return { ok: false, code: 400, error: 'notice_az cannot be empty' };
+      text = n;
+      if (notice_subject != null) subject = String(notice_subject || '').trim().slice(0, 200) || row.subject;
+    } else {
+      const oldAz = String(s.return_az || '').trim();
+      if (oldAz && text.includes(oldAz)) text = text.split(oldAz).join(az);
+      text = text.split('təşəkkür edirik').join('təşəkkür edirəm').split('Təşəkkür edirik').join('Təşəkkür edirəm');
+    }
+    if (text !== String(row.body_text || '') || subject !== row.subject) {
+      require('./outbox').edit(row.id, subject, text);
       outbox_updated = true;
     }
   }

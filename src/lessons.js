@@ -49,7 +49,8 @@ function setQuestions(id, qs, { by, instructions_az } = {}) {
   const l = lesson(id); if (!l) return { error: 'not found', code: 404 };
   if (!Array.isArray(qs) || qs.length !== N_Q || qs.some(q => !String(q?.en || '').trim() || !String(q?.az || '').trim())) return { error: `exactly ${N_Q} questions, each with en and az`, code: 400 };
   let a = l.assignment_id && assignment(l.assignment_id);
-  if (a && a.published) return { error: 'refused: already published to students; edit it on the lesson page instead', code: 409 };
+  // Published assignments may have their question text (and instructions) updated in place.
+  // Status and published flag stay as they are. Never queues mail.
   return db.transaction(() => {
     if (!a) { const aid = db.prepare(`INSERT INTO assignments (section_id, title_az, instructions_az, max_points, kind, choose_n, published, lesson_id) VALUES (?,?,?,?, 'qa5', ?, 0, ?)`)
       .run(l.section_id, l.title_az || l.title, instructions_az || INSTRUCTIONS_AZ, MAX_POINTS, CHOOSE, l.id).lastInsertRowid; a = assignment(aid); }
@@ -57,7 +58,7 @@ function setQuestions(id, qs, { by, instructions_az } = {}) {
     const up = db.prepare('INSERT INTO assignment_questions (assignment_id, n, text_en, text_az) VALUES (?,?,?,?) ON CONFLICT(assignment_id, n) DO UPDATE SET text_en=excluded.text_en, text_az=excluded.text_az');
     qs.forEach((q, i) => up.run(a.id, i + 1, String(q.en).trim().slice(0, 3000), String(q.az).trim().slice(0, 3000)));
     db.prepare(`UPDATE lessons SET questions_by=?, updated_at=?, status=CASE WHEN status='published' THEN status ELSE 'draft_ready' END WHERE id=?`).run(by || 'assistant', now(), l.id);
-    return { ok: true, assignment_id: a.id };
+    return { ok: true, assignment_id: a.id, published: !!a.published };
   })();
 }
 

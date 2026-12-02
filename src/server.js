@@ -282,8 +282,11 @@ api.post('/:id/revise-returned', (req, res) => {
   const az = String(b.return_az != null ? b.return_az : (s.return_az || '')).trim();
   const en = b.final_en !== undefined ? String(b.final_en || '').trim() : (s.final_en || '');
   if (!az) return res.status(400).json({ error: 'return_az is required' });
-  if (b.dry_run) return res.json({ ok: true, dry_run: true, id: s.id, would_write: { status: 'returned', return_az_len: az.length, final_en_len: (en || '').length, scores_unchanged: true, sent: false } });
-  const r = hw.reviseReturned(s.id, { return_az: az, final_en: b.final_en !== undefined ? en : undefined, by: b.by });
+  const notice_az = b.notice_az != null ? String(b.notice_az).trim() : undefined;
+  const notice_subject = b.notice_subject != null ? String(b.notice_subject).trim().slice(0, 200) : undefined;
+  if (b.notice_az != null && !notice_az) return res.status(400).json({ error: 'notice_az cannot be empty' });
+  if (b.dry_run) return res.json({ ok: true, dry_run: true, id: s.id, would_write: { status: 'returned', return_az_len: az.length, final_en_len: (en || '').length, notice_az_len: notice_az ? notice_az.length : 0, scores_unchanged: true, sent: false } });
+  const r = hw.reviseReturned(s.id, { return_az: az, final_en: b.final_en !== undefined ? en : undefined, notice_az, notice_subject, by: b.by });
   if (!r.ok) return res.status(r.code).json({ error: r.error, status: r.status || null });
   res.json(r);
 });
